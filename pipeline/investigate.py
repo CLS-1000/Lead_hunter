@@ -30,6 +30,7 @@ from pipeline.extract import DEFAULT_ID_PATTERNS, find_identifiers
 from pipeline.models import TIER_1, TIER_2, Query
 from pipeline.runner import Runner, RunStats
 from pipeline.store import Store
+from pipeline.us_states import find_state, state_query_term
 
 STOPWORDS = {
     "the", "and", "for", "with", "from", "that", "this", "into", "about", "what", "who", "how", "why", "are",
@@ -39,6 +40,7 @@ STOPWORDS = {
 TIER_ORDER = {TIER_1: 0, TIER_2: 1}
 DEFAULT_PATHS = {
     "primary": '"{term}" (site:.gov OR filetype:pdf)',
+    "primary_bill": '"{term}" {state} (site:.gov OR filetype:pdf)',  # bill clue when the topic names a state
     "corroboration": '"{term}" {topic}',
     "primary_domain": "site:{term} filetype:pdf",
 }
@@ -62,6 +64,7 @@ def topic_from_text(text: str, cfg: dict[str, Any]) -> dict[str, Any]:
         "keywords": words,
         "all_words": words,          # on-target if every significant word appears
         "identifiers": idents,
+        "state": find_state(text),   # US state the topic names, or None; bill numbers are tied to it
         "formats": ["pdf"],
         "target_domains": [],
         "angles": ["entity", "identifier", "filetype", "official", "delta"],
@@ -101,6 +104,8 @@ class Investigation:
         self.clues_per_lead = clues_per_lead or int(icfg.get("clues_per_lead", 3))
         self.pick_clues_n = pick_clues or int(icfg.get("pick_clues", 3))
         self.paths = {**DEFAULT_PATHS, **(icfg.get("paths") or {})}
+        id_patterns = cfg.get("extract", {}).get("identifier_patterns") or DEFAULT_ID_PATTERNS
+        self.bill_pattern = id_patterns.get("us_state_bill", DEFAULT_ID_PATTERNS["us_state_bill"])
         self.cfg = copy.deepcopy(cfg)
         self.cfg["watchlist"] = [t for t in self.cfg.get("watchlist", []) if t["id"] != self.inv_id] + [self.topic]
         self.cfg.setdefault("query_angles", {}).setdefault("official", '"{entity}" site:.gov')
@@ -200,7 +205,7 @@ class Investigation:
                 if kind == "domain" and value == row["domain"]:
                     continue  # the lead's own site isn't a clue; sites it *mentions* are
                 taken.add(key)
-                text = f'site:{value} "{self.topic["topic"]}"' if kind == "domain" else f'"{value}"'
+                text = self._clue_text(kind, value)
                 out.append(Query(query_id=f"{self.inv_id}:clue_{kind}:{short_id(kind, value, n=8)}",
                                  topic_id=self.inv_id, angle=f"clue_{kind}", text=text, term=value,
                                  parent_lead_id=lead["lead_id"], hop=int(lead["hop"]) + 1))
@@ -208,6 +213,26 @@ class Investigation:
                 if n >= self.clues_per_lead:
                     break
         return out
+
+    def _is_state_bill(self, kind: str, value: str) -> bool:
+        return bool(kind == "identifier" and self.topic.get("state") and re.fullmatch(self.bill_pattern, value.strip()))
+
+    def _clue_text(self, kind: str, value: str) -> str:
+        if kind == "domain":
+            return f'site:{value} "{self.topic["topic"]}"'
+        if self._is_state_bill(kind, value):  # every state has an HB 4017: search the topic's
+            return f'"{value}" {state_query_term(self.topic["state"])}'
+        return f'"{value}"'
+
+    def _path_text(self, path: str, kind: str, term: str) -> str:
+        if path == "primary" and kind == "domain":
+            tmpl = self.paths["primary_domain"]
+        elif path == "primary" and self._is_state_bill(kind, term):
+            tmpl = self.paths["primary_bill"]
+        else:
+            tmpl = self.paths[path]  # corroboration already carries the topic, state included
+        state = self.topic.get("state")
+        return tmpl.format(term=term, topic=self.topic["topic"], state=state_query_term(state) if state else "")
 
     def _pick_clues(self, clue_qs: list[Query]) -> list[dict[str, Any]]:
         """Rank clues by what their search brought back, not counting the lead the clue came from.
@@ -235,16 +260,14 @@ class Investigation:
 
     def _plan_paths(self, picked_clues: list[dict[str, Any]]) -> list[Query]:
         issued = self.store.issued_pivot_terms()
-        topic = self.topic["topic"]
         out = []
         for clue in picked_clues:
             term, kind = clue["term"], clue["kind"]
             for path in ("primary", "corroboration"):
                 if (f"path_{path}", term.casefold()) in issued:
                     continue
-                tmpl = self.paths["primary_domain"] if (path == "primary" and kind == "domain") else self.paths[path]
                 out.append(Query(
                     query_id=f"{self.inv_id}:path_{path}:{short_id(path, normalize_identifier(term), n=8)}",
-                    topic_id=self.inv_id, angle=f"path_{path}", text=tmpl.format(term=term, topic=topic),
+                    topic_id=self.inv_id, angle=f"path_{path}", text=self._path_text(path, kind, term),
                     term=term, parent_lead_id=clue["best_lead_id"], hop=clue["hop"] + 1))
         return out

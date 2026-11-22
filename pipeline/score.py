@@ -19,7 +19,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from pipeline.extract import DEFAULT_ID_PATTERNS
 from pipeline.models import TIER_1, TIER_2, TIER_3, Lead, ScoreResult
+from pipeline.us_states import state_in_hit
 
 # Hosts that are government even without a .gov suffix: US state domains like
 # secure.sos.state.or.us (the older state.<postal code>.us namespace).
@@ -61,13 +63,17 @@ def has_word(text_folded: str, word: str) -> bool:
     return re.search(r"(?<![0-9a-z])" + re.escape(word.casefold()), text_folded) is not None
 
 
-def is_on_target(lead: Lead, topic: dict[str, Any], extra_terms: tuple[str, ...] = ()) -> bool:
+def is_on_target(lead: Lead, topic: dict[str, Any], extra_terms: tuple[str, ...] = (),
+                 bill_pattern: str | None = None) -> bool:
     """On-target = mentions a watchlist entity, a watchlist identifier, or the pivot
     term that produced it. Keywords alone ('vulnerability') are too generic.
 
     In an investigation, a clue/path term alone isn't enough: the hit must also carry
     at least one significant word of the topic, so a generic clue ('Opt Out') can't
-    pull unrelated pages on-target by itself."""
+    pull unrelated pages on-target by itself.
+
+    When the topic names a US state, a bill number (`bill_pattern`) only counts if the
+    hit shows that state too: every state has an HB 4017."""
     if lead.extracted.entities_matched:
         return True
     text = f"{lead.title}\n{lead.snippet}".casefold()
@@ -75,12 +81,18 @@ def is_on_target(lead: Lead, topic: dict[str, Any], extra_terms: tuple[str, ...]
     words = topic.get("all_words") or []
     if words and all(w.casefold() in text for w in words):
         return True
+    state = topic.get("state")
+    stated = state_in_hit(state, text, lead.normalized_url, lead.domain) if state else True
+
+    def counts(term: str) -> bool:  # a bill number counts only alongside the topic's state
+        return stated or not (bill_pattern and re.fullmatch(bill_pattern, term.strip()))
+
     topic_ids = [t for t in topic.get("identifiers", []) if t]
-    if any(t.casefold() in text for t in topic_ids) or any(
-        v.casefold() in {t.casefold() for t in topic_ids} for _, v in lead.extracted.identifiers
+    if any(t.casefold() in text and counts(t) for t in topic_ids) or any(
+        v.casefold() in {t.casefold() for t in topic_ids} and counts(v) for _, v in lead.extracted.identifiers
     ):
         return True
-    if not any(t and t.casefold() in text for t in extra_terms):
+    if not any(t and t.casefold() in text and counts(t) for t in extra_terms):
         return False
     if topic.get("investigation"):
         return any(has_word(text, w) for w in words)
@@ -144,7 +156,9 @@ def score_lead(lead: Lead, ctx: ScoringContext, topic: dict[str, Any], cfg: dict
     if str(meta.get("analyst_call", "")).upper() == "NOISE":
         # A human already looked at this upstream and called it noise; respect that.
         return ScoreResult(score, TIER_3, (f"analyst_verdict:NOISE ({meta.get('origin', 'upstream')})",), breakdown)
-    if not is_on_target(lead, topic, ctx.extra_terms):
+    patterns = cfg.get("extract", {}).get("identifier_patterns") or {}
+    bill_pattern = patterns.get("us_state_bill", DEFAULT_ID_PATTERNS["us_state_bill"])
+    if not is_on_target(lead, topic, ctx.extra_terms, bill_pattern):
         return ScoreResult(score, TIER_3, ("off_target: no watchlist entity/identifier/pivot term",), breakdown)
     if score < t2:
         return ScoreResult(score, TIER_3, (f"low_score<{t2:g}",), breakdown)

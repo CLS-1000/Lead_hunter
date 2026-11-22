@@ -166,6 +166,7 @@ investigate:
   pick_clues: 3        # how many clues get the two search paths
   paths:               # round 3 templates; {term} = clue, {topic} = your topic
     primary: '"{term}" (site:.gov OR filetype:pdf)'
+    primary_bill: '"{term}" {state} (site:.gov OR filetype:pdf)'   # bill clue, topic names a US state
     corroboration: '"{term}" {topic}'
     primary_domain: 'site:{term} filetype:pdf'
 
