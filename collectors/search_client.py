@@ -17,11 +17,13 @@ import random
 import re
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
 import httpx
 
+from collectors.search_cache import SearchCache, SearchCacheMiss
 from pipeline.models import NormalizedResult, Query
 
 
@@ -58,14 +60,26 @@ class FixtureBackend:
         self.by_term: dict[str, list[dict]] = data.get("by_term", {})
 
     def search(self, query: Query) -> list[dict[str, Any]]:
-        if query.query_id in self.by_query_id:
-            return list(self.by_query_id[query.query_id])
-        text = query.text.casefold()
+        return self.results_from(self.execute(self.request_for(query)))
+
+    # request -> response -> results, split so a SearchCache can sit in the middle
+    def request_for(self, query: Query) -> dict[str, Any]:
+        return {"endpoint": "fixture", "params": {"query_id": query.query_id, "q": query.text}}
+
+    def execute(self, request: dict[str, Any]) -> list[dict[str, Any]]:
+        p = request["params"]
+        if p["query_id"] in self.by_query_id:
+            return list(self.by_query_id[p["query_id"]])
+        text = p["q"].casefold()
         hits: list[dict] = []
         for term in sorted(self.by_term):
             if term.casefold() in text:
                 hits.extend(self.by_term[term])
         return hits
+
+    @staticmethod
+    def results_from(body: Any) -> list[dict[str, Any]]:
+        return list(body)
 
 
 class HttpJsonBackend:
@@ -78,18 +92,27 @@ class HttpJsonBackend:
         self.client = client or httpx.Client(timeout=timeout_s, follow_redirects=True)
 
     def search(self, query: Query) -> list[dict[str, Any]]:
+        return self.results_from(self.execute(self.request_for(query)))
+
+    # request -> response -> results, split so a SearchCache can sit in the middle
+    def request_for(self, query: Query) -> dict[str, Any]:
+        """Everything that decides the response, minus headers (they can carry API keys)."""
         c = self.cfg
         text = query.text
         for pat in c.get("strip_patterns") or []:  # operators this backend can't use (e.g. after:)
             text = re.sub(pat, "", text).strip()
         params = {c.get("query_param", "q"): text, **(c.get("extra_params") or {}),
                   **((c.get("angle_params") or {}).get(query.angle) or {})}
+        return {"endpoint": c["endpoint"], "params": params}
+
+    def execute(self, request: dict[str, Any]) -> Any:
+        c = self.cfg
         headers = {"User-Agent": "lead_hunter/0.1"}
         key_env = c.get("api_key_env")
         if key_env and os.environ.get(key_env):
             headers[c.get("api_key_header", "Authorization")] = c.get("api_key_prefix", "") + os.environ[key_env]
         try:
-            resp = self.client.get(c["endpoint"], params=params, headers=headers)
+            resp = self.client.get(request["endpoint"], params=request["params"], headers=headers)
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             raise TransientSearchError(str(exc)) from exc
         if resp.status_code == 429 or resp.status_code >= 500:
@@ -99,9 +122,12 @@ class HttpJsonBackend:
         if resp.status_code >= 400:
             raise PermanentSearchError(f"HTTP {resp.status_code}: {resp.text[:200]}")
         try:
-            body = resp.json()
+            return resp.json()
         except ValueError as exc:
             raise PermanentSearchError("response was not JSON") from exc
+
+    def results_from(self, body: Any) -> list[dict[str, Any]]:
+        c = self.cfg
         node: Any = body
         for part in (c.get("results_path") or "").split("."):
             if part:
@@ -189,8 +215,12 @@ class SearchClient:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         rng: random.Random | None = None,
+        cache: SearchCache | None = None,
     ):
         self.backend = backend
+        self.cache = cache
+        if cache is not None and not all(hasattr(backend, m) for m in ("request_for", "execute", "results_from")):
+            raise ValueError(f"backend {backend.name!r} can't be cached: it needs request_for/execute/results_from")
         self.limiter = RateLimiter(rate_limit_per_sec, clock=clock, sleep=sleep)
         self.max_retries = max_retries
         self.backoff_base_s = backoff_base_s
@@ -214,6 +244,10 @@ class SearchClient:
             "backoff_max_s": float(s.get("backoff_max_s", 30.0)),
             "max_results": int(s.get("max_results_per_query", 20)),
         }
+        cache_cfg = s.get("cache") or {}
+        if cache_cfg.get("dir"):
+            from pipeline.config import resolve_path
+            kwargs["cache"] = SearchCache(resolve_path(cfg, str(cache_cfg["dir"])), cache_cfg.get("mode", "record"))
         return cls(backend, **(kwargs | overrides))
 
     def backoff_delay(self, attempt: int) -> float:
@@ -222,13 +256,36 @@ class SearchClient:
         return cap / 2 + self.rng.uniform(0, cap / 2)
 
     def search(self, query: Query) -> list[NormalizedResult]:
+        """Results for one query, each tagged with `retrieval`: where they came from
+        ({"source": "live"} or {"source": "cache", ...}), recorded on every raw hit."""
+        if self.cache is None:
+            raw_results = self._with_retries(lambda: self.backend.search(query))
+            return normalize_results(raw_results, self.max_results, {"source": "live"})
+
+        b = self.backend
+        request = b.request_for(query)
+        key = self.cache.key(b.name, query.text, request["params"])
+        entry = self.cache.get(key)
+        if entry is not None:
+            return normalize_results(b.results_from(entry["response"]), self.max_results,
+                                     {"source": "cache", "cache_key": key, "fetched_at": entry["fetched_at"]})
+        if self.cache.mode == "replay-only":
+            raise SearchCacheMiss(f"replay-only: no cached response for {query.query_id} "
+                                  f"[{b.name}] {query.text!r} (key {key}) in {self.cache.dir}")
+        body = self._with_retries(lambda: b.execute(request))
+        results = b.results_from(body)  # parse before saving: a malformed body is never cached
+        fetched_at = datetime.now(UTC).replace(microsecond=0).isoformat()
+        self.cache.put(key, backend=b.name, query_text=query.text, request=request, fetched_at=fetched_at,
+                       response=body)
+        return normalize_results(results, self.max_results, {"source": "live", "cache_key": key, "fetched_at": fetched_at})
+
+    def _with_retries(self, call: Callable[[], Any]) -> Any:
         attempt = 0
         while True:
             self.limiter.wait()
             self.stats["calls"] += 1
             try:
-                raw_results = self.backend.search(query)
-                break
+                return call()
             except TransientSearchError:
                 if attempt >= self.max_retries:
                     self.stats["failures"] += 1
@@ -236,10 +293,10 @@ class SearchClient:
                 self.stats["retries"] += 1
                 self.sleep(self.backoff_delay(attempt))
                 attempt += 1
-        return normalize_results(raw_results, self.max_results)
 
 
-def normalize_results(raw_results: list[dict[str, Any]], limit: int) -> list[NormalizedResult]:
+def normalize_results(raw_results: list[dict[str, Any]], limit: int,
+                      retrieval: dict[str, Any] | None = None) -> list[NormalizedResult]:
     out: list[NormalizedResult] = []
     for rank, r in enumerate(raw_results[:limit], start=1):
         url = str(r.get("url") or r.get("link") or "").strip()
@@ -253,6 +310,7 @@ def normalize_results(raw_results: list[dict[str, Any]], limit: int) -> list[Nor
                 published_at=(str(r["published_at"]) if r.get("published_at") else None),
                 rank=rank,
                 raw=r.get("_raw", {k: v for k, v in r.items()}),
+                retrieval=dict(retrieval or {}),
             )
         )
     return out

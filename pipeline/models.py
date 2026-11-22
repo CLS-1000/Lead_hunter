@@ -36,6 +36,7 @@ class NormalizedResult:
     published_at: str | None
     rank: int
     raw: dict[str, Any]
+    retrieval: dict[str, Any] = field(default_factory=dict)  # {"source": "live"|"cache", "cache_key", "fetched_at"}
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,9 @@ class RawRecord:
     engine: str = ""
     compiled_id: str = ""
     hash_version: int = 2
+    # How the hit was obtained, not evidence (outside raw_hash): {"source": "live"|"cache",
+    # "cache_key", "fetched_at" (when the response was fetched live)}. {} = not a search hit.
+    retrieval: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
