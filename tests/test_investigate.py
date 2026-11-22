@@ -110,3 +110,30 @@ def test_investigation_survives_index_rebuild(cfg, store, client):
     before = json.dumps(build_web(store, inv.inv_id), sort_keys=True, default=str)
     store.rebuild_index()
     assert json.dumps(build_web(store, inv.inv_id), sort_keys=True, default=str) == before
+
+
+# --- fix 4: round-1 official-site search uses the topic's words unquoted -----------------
+
+def round1_queries(cfg, topic_text):
+    from pipeline.config import build_watchlist_queries
+    t = topic_from_text(topic_text, cfg)
+    return {q.angle: q.text for q in build_watchlist_queries({**cfg, "watchlist": [t]}, NOW)}
+
+
+def test_official_search_uses_unquoted_topic_words(cfg):
+    qs = round1_queries(cfg, "Oregon data broker registry")
+    assert qs["official_words"] == "Oregon data broker registry site:.gov"
+    assert "official" not in qs                          # the exact-phrase .gov search is replaced
+    assert qs["entity"] == '"Oregon data broker registry"'  # the other angles keep the exact phrase
+
+
+def test_official_search_keeps_quoted_phrases_and_multi_word_states(cfg):
+    assert round1_queries(cfg, 'Oregon "data broker" registry')["official_words"] == \
+        'Oregon "data broker" registry site:.gov'
+    assert round1_queries(cfg, "the New York data broker law")["official_words"] == \
+        '"New York" data broker law site:.gov'          # stopword dropped, state kept whole
+
+
+def test_quotes_in_topic_only_group_words(cfg):
+    a, b = topic_from_text("Oregon data broker registry", cfg), topic_from_text('Oregon "data broker" registry', cfg)
+    assert a["id"] == b["id"] and a["entities"] == b["entities"] and a["all_words"] == b["all_words"]

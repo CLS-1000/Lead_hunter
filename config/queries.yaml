@@ -63,6 +63,7 @@ query_angles:
   site:       'site:{domain} "{entity}"'
   delta:      '"{entity}" after:{since}'
   official:   '"{entity}" site:.gov'
+  official_words: '{terms} site:.gov'   # investigate: topic words unquoted, e.g. Oregon "data broker" registry
 delta_window_days: 7
 
 watchlist:

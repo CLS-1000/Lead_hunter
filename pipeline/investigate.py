@@ -46,16 +46,48 @@ DEFAULT_PATHS = {
 }
 
 
+WORD_RE = re.compile(r"[A-Za-z0-9][\w.&'-]*")
+
+
+def _significant(w: str) -> bool:
+    return w.casefold() not in STOPWORDS and len(w) > 2
+
+
+def official_terms(raw: str, state: str | None) -> str:
+    """The topic as unquoted significant words for the round-1 official-site search.
+    Phrases quoted in the topic stay quoted ('Oregon "data broker" registry'), and so does
+    a multi-word state name ("New York"); everything else goes in as plain words."""
+    units = [r'"[^"]+"'] + ([re.escape(state)] if state and " " in state else [])
+    out: list[str] = []
+    for part in re.split("(" + "|".join(units) + ")", raw, flags=re.IGNORECASE):
+        if not part:
+            continue
+        if part.startswith('"') and part.endswith('"') and len(part) > 2:
+            unit = '"' + " ".join(part[1:-1].split()) + '"'
+        elif state and part.casefold() == state.casefold() and " " in state:
+            unit = f'"{state}"'
+        else:
+            for w in WORD_RE.findall(part):
+                if _significant(w) and w not in out:
+                    out.append(w)
+            continue
+        if unit not in out:
+            out.append(unit)
+    return " ".join(out)
+
+
 def topic_from_text(text: str, cfg: dict[str, Any]) -> dict[str, Any]:
-    text = " ".join(text.split())
+    raw = " ".join(text.split())          # as typed, quotes kept (they group words for the official search)
+    text = " ".join(raw.replace('"', " ").split())
     if not text:
         raise ValueError("topic is empty")
     patterns = cfg.get("extract", {}).get("identifier_patterns") or DEFAULT_ID_PATTERNS
     idents = [v for _, v in find_identifiers(text, patterns)]
     words = []
-    for w in re.findall(r"[A-Za-z0-9][\w.&'-]*", text):
-        if w.casefold() not in STOPWORDS and len(w) > 2 and w not in words:
+    for w in WORD_RE.findall(text):
+        if _significant(w) and w not in words:
             words.append(w)
+    state = find_state(text)
     slug = re.sub(r"[^a-z0-9]+", "_", text.casefold()).strip("_")[:40] or short_id(text)
     return {
         "id": f"inv_{slug}",
@@ -64,10 +96,11 @@ def topic_from_text(text: str, cfg: dict[str, Any]) -> dict[str, Any]:
         "keywords": words,
         "all_words": words,          # on-target if every significant word appears
         "identifiers": idents,
-        "state": find_state(text),   # US state the topic names, or None; bill numbers are tied to it
+        "state": state,              # US state the topic names, or None; bill numbers are tied to it
+        "official_terms": official_terms(raw, state),   # round-1 official-site search, words unquoted
         "formats": ["pdf"],
         "target_domains": [],
-        "angles": ["entity", "identifier", "filetype", "official", "delta"],
+        "angles": ["entity", "identifier", "filetype", "official_words", "delta"],
         "investigation": True,
     }
 
@@ -108,7 +141,7 @@ class Investigation:
         self.bill_pattern = id_patterns.get("us_state_bill", DEFAULT_ID_PATTERNS["us_state_bill"])
         self.cfg = copy.deepcopy(cfg)
         self.cfg["watchlist"] = [t for t in self.cfg.get("watchlist", []) if t["id"] != self.inv_id] + [self.topic]
-        self.cfg.setdefault("query_angles", {}).setdefault("official", '"{entity}" site:.gov')
+        self.cfg.setdefault("query_angles", {}).setdefault("official_words", "{terms} site:.gov")
         self.store = store
         self.runner = Runner(self.cfg, store, client, now=now, compiler=compiler)
 
