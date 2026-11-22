@@ -114,3 +114,27 @@ def test_scoring_is_deterministic(cfg):
     results = [score_lead(lead, ctx, topic, cfg, NOW) for _ in range(5)]
     assert len({(r.score, r.tier, r.reasons) for r in results}) == 1
     assert 0 <= results[0].score <= 100
+
+
+# --- investigations: a clue/path term alone doesn't make a hit on-target -------------------
+
+def inv_lead(cfg, topic, url, title, snippet=""):
+    from tests.helpers import make_record as mk
+    return extract_lead(mk(url, title=title, snippet=snippet, topic_id=topic["id"]), topic, cfg)
+
+
+def test_clue_term_needs_a_topic_word_in_an_investigation(cfg):
+    from pipeline.investigate import topic_from_text
+    cfg = flat_cfg(cfg)
+    topic = topic_from_text("Oregon data broker registry", cfg)
+    ctx = ScoringContext(extra_terms=("Opt Out",))
+
+    def reason(title, snippet=""):
+        return score_lead(inv_lead(cfg, topic, "https://data.cms.gov/x", title, snippet), ctx, topic, cfg, NOW).reasons[0]
+
+    assert reason("Medicare Opt Out Affidavits", "provider list").startswith("off_target")   # clue term only
+    assert not reason("Opt Out", "how to leave Oregon mailing lists").startswith("off_target")  # + "Oregon"
+    assert not reason("Opt Out of brokers").startswith("off_target")      # word start: 'brokers' has 'broker'
+    assert reason("Opt Out of metadata sharing").startswith("off_target")  # 'metadata' isn't the word 'data'
+    assert reason("Oregon registry news").startswith("off_target")         # topic words without the clue term
+

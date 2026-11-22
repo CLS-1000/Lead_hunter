@@ -14,6 +14,7 @@ A high score without either rule stays Tier 2 with a reason saying so.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -50,9 +51,18 @@ def credibility(domain: str, cfg: dict[str, Any]) -> float:
     return float(c.get("default", 0.3))
 
 
+def has_word(text_folded: str, word: str) -> bool:
+    """`word` starts a word in the text: 'broker' matches 'brokers', 'data' doesn't match 'metadata'."""
+    return re.search(r"(?<![0-9a-z])" + re.escape(word.casefold()), text_folded) is not None
+
+
 def is_on_target(lead: Lead, topic: dict[str, Any], extra_terms: tuple[str, ...] = ()) -> bool:
     """On-target = mentions a watchlist entity, a watchlist identifier, or the pivot
-    term that produced it. Keywords alone ('vulnerability') are too generic."""
+    term that produced it. Keywords alone ('vulnerability') are too generic.
+
+    In an investigation, a clue/path term alone isn't enough: the hit must also carry
+    at least one significant word of the topic, so a generic clue ('Opt Out') can't
+    pull unrelated pages on-target by itself."""
     if lead.extracted.entities_matched:
         return True
     text = f"{lead.title}\n{lead.snippet}".casefold()
@@ -60,10 +70,16 @@ def is_on_target(lead: Lead, topic: dict[str, Any], extra_terms: tuple[str, ...]
     words = topic.get("all_words") or []
     if words and all(w.casefold() in text for w in words):
         return True
-    terms = [*topic.get("identifiers", []), *extra_terms]
-    return any(t and t.casefold() in text for t in terms) or any(
-        v.casefold() in {t.casefold() for t in topic.get("identifiers", [])} for _, v in lead.extracted.identifiers
-    )
+    topic_ids = [t for t in topic.get("identifiers", []) if t]
+    if any(t.casefold() in text for t in topic_ids) or any(
+        v.casefold() in {t.casefold() for t in topic_ids} for _, v in lead.extracted.identifiers
+    ):
+        return True
+    if not any(t and t.casefold() in text for t in extra_terms):
+        return False
+    if topic.get("investigation"):
+        return any(has_word(text, w) for w in words)
+    return True
 
 
 def density(lead: Lead, cfg: dict[str, Any]) -> float:
