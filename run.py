@@ -1,0 +1,145 @@
+"""lead_hunter CLI.
+
+    uv run run.py --mode watchlist
+    uv run run.py --mode pivot --top-pivots 5
+    uv run run.py --mode report-only --json
+    uv run run.py --mode watchlist --dry-run
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+from datetime import UTC, datetime
+
+from collectors.search_client import SearchClient
+from pipeline.config import build_watchlist_queries, load_config, resolve_path
+from pipeline.investigate import Investigation, topic_from_text
+from pipeline.runner import Runner
+from pipeline.store import Store
+from report.export_stix import export_bundle
+from report.render_brief import build_brief, build_web, collect, render_markdown, write_report
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(prog="lead_hunter", description="Deterministic lead collection, scoring and pivoting.")
+    p.add_argument("--config", default="config/queries.yaml")
+    p.add_argument("--mode", choices=["watchlist", "pivot", "investigate", "report-only"], default="watchlist")
+    p.add_argument("--topic", help="investigate mode: the topic to investigate, in plain words")
+    p.add_argument("--pick-leads", type=int, help="investigate: leads followed after round 1 (default 3)")
+    p.add_argument("--clues-per-lead", type=int, help="investigate: clues taken from each picked lead (default 3)")
+    p.add_argument("--pick-clues", type=int, help="investigate: clues that get the two search paths (default 3)")
+    p.add_argument("--top-pivots", type=int, default=5, metavar="N", help="pivot terms to expand in pivot mode")
+    p.add_argument("--dry-run", action="store_true",
+                   help="run in memory against a copy of the index; write nothing (prints the brief)")
+    p.add_argument("--json", action="store_true", help="also write a JSON summary next to the Markdown brief")
+    p.add_argument("--no-report", action="store_true", help="skip writing the brief after a run")
+    p.add_argument("--export-stix", metavar="PATH",
+                   help="after the run, write tier 1/2 leads as a STIX 2.1 bundle for threat-signal-console")
+    p.add_argument("--title", default="Lead Ledger", help="edition title printed under the brief masthead")
+    p.add_argument("--check-search", nargs="?", const="Oregon Legislature", metavar="QUERY",
+                   help="send one test query to the configured search backend and exit")
+    p.add_argument("--backend", help="override search.backend for this run (fixture, searxng, http)")
+    p.add_argument("--rebuild-index", action="store_true", help="rebuild SQLite from the JSONL ledger, then exit")
+    p.add_argument("--now", help="ISO timestamp to use as 'now' (reproducible scoring)")
+    p.add_argument("-v", "--verbose", action="store_true")
+    return p.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="%(levelname)s %(message)s")
+    cfg = load_config(args.config)
+    if args.backend:
+        cfg.setdefault("search", {})["backend"] = args.backend
+    if args.check_search:
+        return check_search(cfg, args.check_search)
+    now = datetime.fromisoformat(args.now) if args.now else datetime.now(UTC)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    st = cfg.get("storage", {})
+    store = Store(resolve_path(cfg, st.get("jsonl_path", "data/ledger.jsonl")),
+                  resolve_path(cfg, st.get("sqlite_path", "data/index.sqlite")), dry_run=args.dry_run)
+
+    with store:
+        if args.rebuild_index:
+            n = store.rebuild_index()
+            print(f"rebuilt index from {n} ledger events -> {store.counts()}")
+            return 0
+
+        if args.dry_run and args.mode == "watchlist":
+            qs = build_watchlist_queries(cfg, now)
+            print(f"[dry-run] {len(qs)} watchlist queries:")
+            for q in qs:
+                print(f"  {q.query_id:<34} {q.text}")
+
+        topic_id = None
+        if args.mode == "investigate" or (args.mode == "report-only" and args.topic):
+            if not args.topic:
+                print("investigate mode needs --topic \"...\"", file=sys.stderr)
+                return 2
+            topic_id = topic_from_text(args.topic, cfg)["id"]
+            if args.title == "Lead Ledger":
+                args.title = f"Investigation: {args.topic}"
+        if args.mode == "investigate":
+            inv = Investigation(cfg, store, SearchClient.from_config(cfg), args.topic, now=now,
+                                pick_leads=args.pick_leads, clues_per_lead=args.clues_per_lead,
+                                pick_clues=args.pick_clues)
+            ist = inv.run()
+            print(f"{ist.run_id} [investigate] {ist.inv_id} " + json.dumps(ist.as_dict()))
+            for p in ist.picked_leads:
+                print(f"  lead  {p['title'][:70]!r}  ({p['reason']})")
+            for c in ist.picked_clues:
+                print(f"  clue  {c['term']!r}  ({c['reason']})")
+            for p in ist.paths:
+                print(f"  path  {p['path']:<13} {p['text']}")
+            cfg = inv.cfg  # brief needs the ad hoc topic
+        runner = Runner(cfg, store, SearchClient.from_config(cfg), now=now)
+        stats = runner.run(args.mode, top_pivots=args.top_pivots) if args.mode != "investigate" else None
+        if args.mode not in ("report-only", "investigate"):
+            print(f"{runner.run_id} [{args.mode}] " + json.dumps(stats.as_dict()))
+            for pv in stats.pivots:
+                print(f"  pivot {pv['term']!r} <- {pv['parent_lead_id']} ({pv['query_id']})")
+
+        if args.dry_run:
+            print("\n[dry-run] nothing written. Brief preview:\n")
+            print(render_markdown(build_brief(collect(store, topic_id=topic_id), now=now.replace(microsecond=0),
+                                              title=args.title, web=build_web(store, topic_id) if topic_id else None)))
+            return 0
+        if not args.no_report:
+            paths = write_report(store, resolve_path(cfg, st.get("reports_dir", "reports")),
+                                 json_summary=args.json, stamp=now.replace(microsecond=0).isoformat(),
+                                 title=args.title, topic_id=topic_id)
+            for kind, path in paths.items():
+                print(f"{kind}: {path}")
+        if args.export_stix:
+            out = resolve_path(cfg, args.export_stix)
+            print(f"stix: {out} " + json.dumps(export_bundle(store, out)))
+    return 0
+
+
+def check_search(cfg: dict, text: str) -> int:
+    from collectors.search_client import PermanentSearchError, TransientSearchError
+    from pipeline.models import Query
+
+    name = cfg.get("search", {}).get("backend", "fixture")
+    client = SearchClient.from_config(cfg, max_retries=1)
+    try:
+        results = client.search(Query(query_id="check", topic_id="check", angle="entity", text=f'"{text}"'))
+    except (PermanentSearchError, TransientSearchError) as exc:
+        print(f"[{name}] FAILED: {exc}")
+        if "refused" in str(exc).lower():
+            print("  Nothing is listening there. For SearXNG: cd deploy/searxng && docker compose up -d")
+        return 1
+    print(f"[{name}] {'OK' if results else 'EMPTY'}: {len(results)} result(s) for \"{text}\"")
+    for r in results[:5]:
+        print(f"  {r.rank:>2}. {r.title[:80]}\n      {r.url}  ({r.published_at or 'no date'})")
+    if not results:
+        print("  Backend answered but returned nothing. For SearXNG, check its engines are enabled and not rate-limited.")
+    return 0 if results else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

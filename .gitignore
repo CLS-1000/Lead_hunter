@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+
+# run output: ledgers, indexes and briefs (data/, data_moby/, reports_v2/, ...)
+data*/
+reports*/
+*.sqlite*
+
+# holds the SearXNG secret key; the tracked template is settings.example.yml
+deploy/searxng/settings.yml

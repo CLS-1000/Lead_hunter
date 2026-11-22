@@ -1,0 +1,112 @@
+"""Investigate mode: topic -> leads -> picks -> clues -> picks -> two paths -> web."""
+
+import html as h
+import json
+from datetime import timedelta
+
+from pipeline.investigate import Investigation, topic_from_text
+from pipeline.models import TIER_1, TIER_2
+from report.render_brief import build_brief, build_web, collect, render_html, render_markdown
+from tests.conftest import NOW
+
+
+def run_inv(cfg, store, client, topic="Acme Gateway", at=NOW, **kw):
+    inv = Investigation(cfg, store, client, topic, now=at, **kw)
+    return inv, inv.run()
+
+
+def test_topic_from_text(cfg):
+    t = topic_from_text("  Acme Gateway  CVE-2099-10001 exploitation ", cfg)
+    assert t["id"] == "inv_acme_gateway_cve_2099_10001_exploitation"
+    assert t["identifiers"] == ["CVE-2099-10001"]
+    assert t["entities"] == ["Acme Gateway CVE-2099-10001 exploitation"]
+    assert "Acme" in t["all_words"] and "the" not in t["all_words"]
+
+
+def test_three_rounds_and_picks_are_logged(cfg, store, client):
+    inv, st = run_inv(cfg, store, client)
+    assert len(st.picked_leads) == 3
+    assert all(p["tier"] in (TIER_1, TIER_2) for p in st.picked_leads)
+    order = [(p["tier"] != TIER_1, -p["score"]) for p in st.picked_leads]
+    assert order == sorted(order)  # verified first, then by score
+    assert st.clues and all(c["parent_lead_id"] in {p["lead_id"] for p in st.picked_leads} for c in st.clues)
+    assert 0 < len(st.picked_clues) <= 3
+    # exactly two paths per picked clue: official record + independent coverage
+    for c in st.picked_clues:
+        kinds = sorted(p["path"] for p in st.paths if p["term"] == c["term"])
+        assert kinds == ["corroboration", "primary"]
+    picks = {r["round"] for r in store.db.execute("SELECT round FROM picks WHERE inv_id=?", (inv.inv_id,))}
+    assert picks == {"leads", "clues"}
+    reasons = [r[0] for r in store.db.execute("SELECT reason FROM picks")]
+    assert all(r.startswith("#") for r in reasons)  # every pick states its rule
+
+
+def test_topic_terms_are_not_clues(cfg, store, client):
+    _, st = run_inv(cfg, store, client)
+    assert not {c["term"].casefold() for c in st.clues} & {"acme gateway", "acme", "gateway"}
+
+
+def test_clue_without_new_evidence_is_not_followed(cfg, store, client):
+    _, st = run_inv(cfg, store, client, pick_clues=10)
+    followed = {c["query_id"] for c in st.picked_clues}
+    for c in st.clues:
+        if c["query_id"] in followed:
+            continue
+        rows = store.db.execute(
+            """SELECT 1 FROM leads WHERE tier IN (?,?) AND lead_id != ? AND EXISTS
+               (SELECT 1 FROM json_each(leads.query_ids) WHERE value = ?)""",
+            (TIER_1, TIER_2, c["parent_lead_id"], c["query_id"])).fetchall()
+        assert not rows  # only clues with nothing usable behind them are left unfollowed
+
+
+def test_path_results_link_back_to_their_clue(cfg, store, client):
+    _, st = run_inv(cfg, store, client)
+    assert st.paths
+    hop2 = list(store.db.execute("SELECT * FROM leads WHERE hop = 2"))
+    assert hop2 and all(r["parent_lead_id"] for r in hop2)
+
+
+def test_going_again_digs_outward(cfg, store, client):
+    _, first = run_inv(cfg, store, client)
+    _, second = run_inv(cfg, store, client, at=NOW + timedelta(hours=2))
+    a = {p["lead_id"] for p in first.picked_leads}
+    b = {p["lead_id"] for p in second.picked_leads}
+    assert b and not a & b                      # never re-follows a lead
+    assert any(p["hop"] >= 1 for p in second.picked_leads)  # follows earlier findings
+    issued = [r[0] for r in store.db.execute("SELECT query_id FROM pivots")]
+    assert len(issued) == len(set(issued))      # no clue or path searched twice
+
+
+def test_investigation_is_deterministic(cfg, client, tmp_path):
+    from pipeline.store import Store
+    outs = []
+    for i in range(2):
+        s = Store(tmp_path / f"l{i}.jsonl", tmp_path / f"i{i}.sqlite")
+        _, st = run_inv(cfg, s, client)
+        outs.append(json.dumps([st.picked_leads, st.clues, st.picked_clues, st.paths], sort_keys=True))
+        s.close()
+    assert outs[0] == outs[1]
+
+
+def test_web_and_brief(cfg, store, client):
+    inv, st = run_inv(cfg, store, client)
+    run_inv(cfg, store, client, at=NOW + timedelta(hours=2))
+    web = build_web(store, inv.inv_id)
+    kinds = {n["kind"] for n in web["nodes"].values()}
+    assert kinds >= {"topic", "lead", "clue", "path", "finding"}
+    ids = set(web["nodes"])
+    assert all(e["src"] in ids and e["dst"] in ids for e in web["edges"])
+    brief = build_brief(collect(store, topic_id=inv.inv_id), now=NOW, title="Investigation: Acme Gateway", web=web)
+    md, page = render_markdown(brief), h.unescape(render_html(brief))
+    assert "## WEB OF POSSIBILITIES" in md and "<svg" in page
+    assert "World State Brief · Web of Possibilities" in page
+    for _, text in brief["web"]["trail"]:
+        assert text in md and text in page     # full trail text in both, nothing cut
+    assert f'Topic: {web["topic"]}' in md
+
+
+def test_investigation_survives_index_rebuild(cfg, store, client):
+    inv, _ = run_inv(cfg, store, client)
+    before = json.dumps(build_web(store, inv.inv_id), sort_keys=True, default=str)
+    store.rebuild_index()
+    assert json.dumps(build_web(store, inv.inv_id), sort_keys=True, default=str) == before

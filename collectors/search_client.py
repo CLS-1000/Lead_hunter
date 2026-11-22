@@ -1,0 +1,258 @@
+"""Search execution: pluggable backend + rate limiting + retries + normalization.
+
+Backends implement one method, `search(query) -> list[dict]`, returning the
+provider's raw result dicts. The client owns everything provider-agnostic:
+pacing, retrying, and mapping results into `NormalizedResult`.
+
+Wiring a live API: either point `HttpJsonBackend` at it via `search.http` in the
+config (works for most JSON GET APIs), or subclass `SearchBackend` and register
+it in `BACKENDS`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import re
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Protocol
+
+import httpx
+
+from pipeline.models import NormalizedResult, Query
+
+
+class TransientSearchError(Exception):
+    """Retryable: timeouts, 429, 5xx, connection resets."""
+
+
+class PermanentSearchError(Exception):
+    """Not retryable: 4xx (except 429), bad config, malformed response."""
+
+
+class SearchBackend(Protocol):
+    name: str
+
+    def search(self, query: Query) -> list[dict[str, Any]]: ...
+
+
+# --------------------------------------------------------------------- backends
+
+
+class FixtureBackend:
+    """Offline backend over a JSON file of synthetic results.
+
+    File shape: {"by_query_id": {qid: [results]}, "by_term": {term: [results]}}.
+    Lookup order: exact query_id, then any `by_term` key contained in the query
+    text (case-insensitive). Lets tests and demos run with zero network.
+    """
+
+    name = "fixture"
+
+    def __init__(self, path: str | Path):
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        self.by_query_id: dict[str, list[dict]] = data.get("by_query_id", {})
+        self.by_term: dict[str, list[dict]] = data.get("by_term", {})
+
+    def search(self, query: Query) -> list[dict[str, Any]]:
+        if query.query_id in self.by_query_id:
+            return list(self.by_query_id[query.query_id])
+        text = query.text.casefold()
+        hits: list[dict] = []
+        for term in sorted(self.by_term):
+            if term.casefold() in text:
+                hits.extend(self.by_term[term])
+        return hits
+
+
+class HttpJsonBackend:
+    """Generic JSON GET search API. Configure in `search.http`."""
+
+    name = "http"
+
+    def __init__(self, cfg: dict[str, Any], timeout_s: float = 20.0, client: httpx.Client | None = None):
+        self.cfg = cfg
+        self.client = client or httpx.Client(timeout=timeout_s, follow_redirects=True)
+
+    def search(self, query: Query) -> list[dict[str, Any]]:
+        c = self.cfg
+        text = query.text
+        for pat in c.get("strip_patterns") or []:  # operators this backend can't use (e.g. after:)
+            text = re.sub(pat, "", text).strip()
+        params = {c.get("query_param", "q"): text, **(c.get("extra_params") or {}),
+                  **((c.get("angle_params") or {}).get(query.angle) or {})}
+        headers = {"User-Agent": "lead_hunter/0.1"}
+        key_env = c.get("api_key_env")
+        if key_env and os.environ.get(key_env):
+            headers[c.get("api_key_header", "Authorization")] = c.get("api_key_prefix", "") + os.environ[key_env]
+        try:
+            resp = self.client.get(c["endpoint"], params=params, headers=headers)
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            raise TransientSearchError(str(exc)) from exc
+        if resp.status_code == 429 or resp.status_code >= 500:
+            raise TransientSearchError(f"HTTP {resp.status_code}")
+        if resp.status_code == 403 and c.get("hint_403"):
+            raise PermanentSearchError(f"HTTP 403: {c['hint_403']}")
+        if resp.status_code >= 400:
+            raise PermanentSearchError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+        try:
+            body = resp.json()
+        except ValueError as exc:
+            raise PermanentSearchError("response was not JSON") from exc
+        node: Any = body
+        for part in (c.get("results_path") or "").split("."):
+            if part:
+                node = node.get(part, []) if isinstance(node, dict) else []
+        if not isinstance(node, list):
+            raise PermanentSearchError("results_path did not resolve to a list")
+        fmap = c.get("field_map") or {}
+        return [{std: r.get(src) for std, src in fmap.items()} | {"_raw": r} for r in node if isinstance(r, dict)]
+
+
+BACKENDS: dict[str, Callable[[dict[str, Any], dict[str, Any]], SearchBackend]] = {}
+
+
+def register_backend(name: str):
+    def deco(factory):
+        BACKENDS[name] = factory
+        return factory
+    return deco
+
+
+@register_backend("fixture")
+def _fixture_factory(search_cfg: dict[str, Any], root_cfg: dict[str, Any]) -> SearchBackend:
+    from pipeline.config import resolve_path
+    return FixtureBackend(resolve_path(root_cfg, search_cfg["fixture_path"]))
+
+
+SEARXNG_DEFAULTS: dict[str, Any] = {
+    "endpoint": "http://127.0.0.1:8080/search",
+    "query_param": "q",
+    "extra_params": {"format": "json", "safesearch": 0},
+    # SearXNG fans a query out to other engines; Google-only `after:` is stripped and the
+    # time-boxed angle uses SearXNG's own time_range filter instead.
+    "angle_params": {"delta": {"time_range": "week"}},
+    "strip_patterns": [r"\s*\bafter:\S+"],
+    "results_path": "results",
+    "field_map": {"url": "url", "title": "title", "snippet": "content", "published_at": "publishedDate"},
+    "hint_403": "SearXNG refused format=json. Add `json` under search.formats in its settings.yml "
+                "and restart it (see deploy/searxng/).",
+}
+
+
+@register_backend("searxng")
+def _searxng_factory(search_cfg: dict[str, Any], root_cfg: dict[str, Any]) -> SearchBackend:
+    merged = {**SEARXNG_DEFAULTS, **(search_cfg.get("searxng") or {})}
+    backend = HttpJsonBackend(merged, timeout_s=float(search_cfg.get("timeout_s", 20)))
+    backend.name = "searxng"
+    return backend
+
+
+@register_backend("http")
+def _http_factory(search_cfg: dict[str, Any], root_cfg: dict[str, Any]) -> SearchBackend:
+    return HttpJsonBackend(search_cfg.get("http", {}), timeout_s=float(search_cfg.get("timeout_s", 20)))
+
+
+# ----------------------------------------------------------------------- client
+
+
+class RateLimiter:
+    """Minimum spacing between calls. Clock and sleep are injectable for tests."""
+
+    def __init__(self, per_sec: float, clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep):
+        self.interval = 1.0 / per_sec if per_sec > 0 else 0.0
+        self.clock, self.sleep = clock, sleep
+        self._next = 0.0
+
+    def wait(self) -> None:
+        now = self.clock()
+        if now < self._next:
+            self.sleep(self._next - now)
+            now = self._next
+        self._next = now + self.interval
+
+
+class SearchClient:
+    def __init__(
+        self,
+        backend: SearchBackend,
+        *,
+        rate_limit_per_sec: float = 1.0,
+        max_retries: int = 4,
+        backoff_base_s: float = 0.5,
+        backoff_max_s: float = 30.0,
+        max_results: int = 20,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        rng: random.Random | None = None,
+    ):
+        self.backend = backend
+        self.limiter = RateLimiter(rate_limit_per_sec, clock=clock, sleep=sleep)
+        self.max_retries = max_retries
+        self.backoff_base_s = backoff_base_s
+        self.backoff_max_s = backoff_max_s
+        self.max_results = max_results
+        self.sleep = sleep
+        self.rng = rng or random.Random(0)  # seeded: jitter is reproducible
+        self.stats = {"calls": 0, "retries": 0, "failures": 0}
+
+    @classmethod
+    def from_config(cls, cfg: dict[str, Any], **overrides: Any) -> "SearchClient":
+        s = cfg.get("search", {})
+        name = s.get("backend", "fixture")
+        backend = BACKENDS[name](s, cfg)
+        # Pacing protects remote APIs; a local fixture file doesn't need it.
+        rate = 0.0 if name == "fixture" else float(s.get("rate_limit_per_sec", 1.0))
+        kwargs: dict[str, Any] = {
+            "rate_limit_per_sec": rate,
+            "max_retries": int(s.get("max_retries", 4)),
+            "backoff_base_s": float(s.get("backoff_base_s", 0.5)),
+            "backoff_max_s": float(s.get("backoff_max_s", 30.0)),
+            "max_results": int(s.get("max_results_per_query", 20)),
+        }
+        return cls(backend, **(kwargs | overrides))
+
+    def backoff_delay(self, attempt: int) -> float:
+        """Exponential backoff with 'equal jitter': half fixed, half random."""
+        cap = min(self.backoff_max_s, self.backoff_base_s * (2 ** attempt))
+        return cap / 2 + self.rng.uniform(0, cap / 2)
+
+    def search(self, query: Query) -> list[NormalizedResult]:
+        attempt = 0
+        while True:
+            self.limiter.wait()
+            self.stats["calls"] += 1
+            try:
+                raw_results = self.backend.search(query)
+                break
+            except TransientSearchError:
+                if attempt >= self.max_retries:
+                    self.stats["failures"] += 1
+                    raise
+                self.stats["retries"] += 1
+                self.sleep(self.backoff_delay(attempt))
+                attempt += 1
+        return normalize_results(raw_results, self.max_results)
+
+
+def normalize_results(raw_results: list[dict[str, Any]], limit: int) -> list[NormalizedResult]:
+    out: list[NormalizedResult] = []
+    for rank, r in enumerate(raw_results[:limit], start=1):
+        url = str(r.get("url") or r.get("link") or "").strip()
+        if not url:
+            continue  # a hit with no locator can't carry provenance; skip, don't guess
+        out.append(
+            NormalizedResult(
+                url=url,
+                title=" ".join(str(r.get("title") or "").split()),
+                snippet=" ".join(str(r.get("snippet") or r.get("description") or "").split()),
+                published_at=(str(r["published_at"]) if r.get("published_at") else None),
+                rank=rank,
+                raw=r.get("_raw", {k: v for k, v in r.items()}),
+            )
+        )
+    return out

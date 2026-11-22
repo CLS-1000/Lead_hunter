@@ -1,0 +1,250 @@
+"""Investigate a topic: leads -> picks -> clues -> picks -> two search paths per clue.
+
+    Round 1  LEADS   search the topic from several angles; score everything.
+    pick     the strongest leads (verified before unverified, then score).
+    Round 2  CLUES   from each picked lead, take the identifiers / names / sites it
+                     mentions that the topic didn't, and search each one.
+    pick     the clues whose searches came back with scored (tier 1/2) evidence.
+    Round 3  PATHS   two searches per picked clue:
+                       primary       -> the official record (gov sites, PDFs)
+                       corroboration -> independent coverage tying clue to topic
+
+Every pick is a stated rule, logged to the ledger with its reason, so the brief
+can show why the trail went where it did. Re-running the same topic goes again:
+clues and paths already searched are skipped, so the next run digs to the next
+ones. Nothing here guesses; a clue with no evidence behind it is not followed.
+"""
+
+from __future__ import annotations
+
+import copy
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from collectors.search_client import SearchClient
+from pipeline.canonical import normalize_identifier, short_id
+from pipeline.config import build_watchlist_queries
+from pipeline.extract import DEFAULT_ID_PATTERNS, find_identifiers
+from pipeline.models import TIER_1, TIER_2, Query
+from pipeline.runner import Runner, RunStats
+from pipeline.store import Store
+
+STOPWORDS = {
+    "the", "and", "for", "with", "from", "that", "this", "into", "about", "what", "who", "how", "why", "are",
+    "was", "were", "has", "have", "had", "its", "their", "his", "her", "of", "in", "on", "at", "to", "by", "or",
+    "an", "a", "is", "be", "as", "vs", "versus",
+}
+TIER_ORDER = {TIER_1: 0, TIER_2: 1}
+DEFAULT_PATHS = {
+    "primary": '"{term}" (site:.gov OR filetype:pdf)',
+    "corroboration": '"{term}" {topic}',
+    "primary_domain": "site:{term} filetype:pdf",
+}
+
+
+def topic_from_text(text: str, cfg: dict[str, Any]) -> dict[str, Any]:
+    text = " ".join(text.split())
+    if not text:
+        raise ValueError("topic is empty")
+    patterns = cfg.get("extract", {}).get("identifier_patterns") or DEFAULT_ID_PATTERNS
+    idents = [v for _, v in find_identifiers(text, patterns)]
+    words = []
+    for w in re.findall(r"[A-Za-z0-9][\w.&'-]*", text):
+        if w.casefold() not in STOPWORDS and len(w) > 2 and w not in words:
+            words.append(w)
+    slug = re.sub(r"[^a-z0-9]+", "_", text.casefold()).strip("_")[:40] or short_id(text)
+    return {
+        "id": f"inv_{slug}",
+        "topic": text,
+        "entities": [text],
+        "keywords": words,
+        "all_words": words,          # on-target if every significant word appears
+        "identifiers": idents,
+        "formats": ["pdf"],
+        "target_domains": [],
+        "angles": ["entity", "identifier", "filetype", "official", "delta"],
+        "investigation": True,
+    }
+
+
+@dataclass
+class InvestigationStats:
+    inv_id: str
+    run_id: str
+    rounds: dict[str, RunStats] = field(default_factory=dict)
+    picked_leads: list[dict[str, Any]] = field(default_factory=list)
+    clues: list[dict[str, Any]] = field(default_factory=list)
+    picked_clues: list[dict[str, Any]] = field(default_factory=list)
+    paths: list[dict[str, Any]] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "inv_id": self.inv_id,
+            "rounds": {k: v.as_dict() for k, v in self.rounds.items()},
+            "picked_leads": len(self.picked_leads),
+            "clues": len(self.clues),
+            "picked_clues": len(self.picked_clues),
+            "paths": len(self.paths),
+        }
+
+
+class Investigation:
+    def __init__(self, cfg: dict[str, Any], store: Store, client: SearchClient, topic: str, *,
+                 now: datetime | None = None, pick_leads: int | None = None, clues_per_lead: int | None = None,
+                 pick_clues: int | None = None, compiler=None):
+        icfg = cfg.get("investigate", {})
+        self.topic = topic_from_text(topic, cfg)
+        self.inv_id = self.topic["id"]
+        self.pick_leads_n = pick_leads or int(icfg.get("pick_leads", 3))
+        self.clues_per_lead = clues_per_lead or int(icfg.get("clues_per_lead", 3))
+        self.pick_clues_n = pick_clues or int(icfg.get("pick_clues", 3))
+        self.paths = {**DEFAULT_PATHS, **(icfg.get("paths") or {})}
+        self.cfg = copy.deepcopy(cfg)
+        self.cfg["watchlist"] = [t for t in self.cfg.get("watchlist", []) if t["id"] != self.inv_id] + [self.topic]
+        self.cfg.setdefault("query_angles", {}).setdefault("official", '"{entity}" site:.gov')
+        self.store = store
+        self.runner = Runner(self.cfg, store, client, now=now, compiler=compiler)
+
+    # ----------------------------------------------------------------- run
+
+    def run(self) -> InvestigationStats:
+        r, rid = self.runner, self.runner.run_id
+        st = InvestigationStats(self.inv_id, rid)
+        self.store.append("run_started", {"mode": "investigate", "started_at": r.now_iso,
+                                           "config_hash": self.cfg.get("_config_hash")}, rid)
+        self.store.append("investigation_started", {"inv_id": self.inv_id, "topic": self.topic["topic"],
+                                                    "topic_def": self.topic}, rid)
+
+        # Round 1: leads
+        st.rounds["leads"] = RunStats()
+        r._collect(build_watchlist_queries({**self.cfg, "watchlist": [self.topic]}, r.now), st.rounds["leads"])
+        st.picked_leads = self._pick_leads()
+
+        # Round 2: clues
+        st.rounds["clues"] = RunStats()
+        clue_qs = self._plan_clues(st.picked_leads)
+        self._issue(clue_qs)
+        r._collect(clue_qs, st.rounds["clues"])
+        st.clues = [{"query_id": q.query_id, "term": q.term, "kind": q.angle.removeprefix("clue_"),
+                     "parent_lead_id": q.parent_lead_id} for q in clue_qs]
+        st.picked_clues = self._pick_clues(clue_qs)
+
+        # Round 3: two search paths per picked clue
+        st.rounds["paths"] = RunStats()
+        path_qs = self._plan_paths(st.picked_clues)
+        self._issue(path_qs)
+        r._collect(path_qs, st.rounds["paths"])
+        st.paths = [{"query_id": q.query_id, "term": q.term, "path": q.angle.removeprefix("path_"),
+                     "text": q.text} for q in path_qs]
+
+        self.store.append("run_finished", {"finished_at": r.now_iso, "stats": st.as_dict()}, rid)
+        return st
+
+    def _issue(self, queries: list[Query]) -> None:
+        for q in queries:
+            self.store.append("pivot_issued", {
+                "query_id": q.query_id, "term_type": q.angle, "term_value": q.term,
+                "parent_lead_id": q.parent_lead_id, "topic_id": q.topic_id, "hop": q.hop, "query_text": q.text}, self.runner.run_id)
+
+    def _pick(self, round_name: str, node: str, rank: int, reason: str) -> None:
+        self.store.append("investigation_pick", {"inv_id": self.inv_id, "round": round_name, "node": node,
+                                                 "rank": rank, "reason": reason}, self.runner.run_id)
+
+    # --------------------------------------------------------------- picks
+
+    def _pick_leads(self) -> list[dict[str, Any]]:
+        """Strongest usable leads in this investigation not followed in an earlier run.
+        First run: round-1 leads. Later runs: whatever is strongest now, including
+        findings from earlier rounds, so each run reaches one ring further out."""
+        followed = {r[0] for r in self.store.db.execute(
+            "SELECT node FROM picks WHERE inv_id=? AND round='leads'", (self.inv_id,))}
+        rows = [row for row in self.store.iter_leads(topic_id=self.inv_id)
+                if row["tier"] in TIER_ORDER and row["lead_id"] not in followed]
+        rows.sort(key=lambda x: (TIER_ORDER[x["tier"]], -x["score"], x["hop"], x["lead_id"]))
+        picked = []
+        for rank, row in enumerate(rows[: self.pick_leads_n], start=1):
+            reason = (f"#{rank} of {len(rows)} usable leads not yet followed: {row['tier']}, "
+                      f"score {row['score']:.1f}" + (f", found at hop {row['hop']}" if row["hop"] else ""))
+            self._pick("leads", row["lead_id"], rank, reason)
+            picked.append({"lead_id": row["lead_id"], "title": row["title"], "score": row["score"],
+                           "tier": row["tier"], "hop": row["hop"], "reason": reason})
+        return picked
+
+    def _topic_terms(self) -> set[str]:
+        t = self.topic
+        return {x.casefold() for x in (*t["entities"], *t["identifiers"], *t["all_words"])}
+
+    def _plan_clues(self, picked: list[dict[str, Any]]) -> list[Query]:
+        issued = self.store.issued_pivot_terms()
+        issued_terms = {v for k, v in issued if k.startswith("clue_")}
+        skip = self._topic_terms() | {"local-file"}
+        out: list[Query] = []
+        taken: set[str] = set()
+        for lead in picked:
+            row = self.store.get_lead(lead["lead_id"])
+            terms = list(self.store.db.execute(
+                """SELECT t.term_type, t.term_value,
+                          (SELECT COUNT(*) FROM lead_terms x WHERE x.term_type=t.term_type
+                             AND x.term_value=t.term_value) AS carriers
+                   FROM lead_terms t WHERE t.lead_id=?""", (lead["lead_id"],)))
+            order = {"identifier": 0, "entity": 1, "domain": 2}
+            terms.sort(key=lambda x: (order.get(x["term_type"], 9), -x["carriers"], x["term_value"]))
+            n = 0
+            for t in terms:
+                kind, value = t["term_type"], t["term_value"]
+                key = value.casefold()
+                if key in skip or key in taken or key in issued_terms:
+                    continue
+                if kind == "domain" and value == row["domain"]:
+                    continue  # the lead's own site isn't a clue; sites it *mentions* are
+                taken.add(key)
+                text = f'site:{value} "{self.topic["topic"]}"' if kind == "domain" else f'"{value}"'
+                out.append(Query(query_id=f"{self.inv_id}:clue_{kind}:{short_id(kind, value, n=8)}",
+                                 topic_id=self.inv_id, angle=f"clue_{kind}", text=text, term=value,
+                                 parent_lead_id=lead["lead_id"], hop=int(lead["hop"]) + 1))
+                n += 1
+                if n >= self.clues_per_lead:
+                    break
+        return out
+
+    def _pick_clues(self, clue_qs: list[Query]) -> list[dict[str, Any]]:
+        """Rank clues by what their search brought back, not counting the lead the clue came from.
+        Clues that surfaced new findings (leads not already in round 1) come first."""
+        scored = []
+        for order, q in enumerate(clue_qs):
+            rows = list(self.store.db.execute(
+                """SELECT lead_id, score, tier, hop FROM leads WHERE tier IN (?,?) AND lead_id != ?
+                   AND EXISTS (SELECT 1 FROM json_each(leads.query_ids) WHERE value = ?)
+                   ORDER BY score DESC, lead_id""", (TIER_1, TIER_2, q.parent_lead_id or "", q.query_id)))
+            if not rows:
+                continue  # nothing usable came back beyond its own source; this clue isn't followed
+            new = [r for r in rows if r["hop"] >= 1]
+            best = (new or rows)[0]
+            scored.append((0 if new else 1, TIER_ORDER[best["tier"]], -best["score"], order, q, best, len(new)))
+        scored.sort(key=lambda x: x[:4])
+        picked = []
+        for rank, (_, _, _, _, q, best, n_new) in enumerate(scored[: self.pick_clues_n], start=1):
+            reason = (f"#{rank} of {len(scored)} clues with usable evidence (of {len(clue_qs)} searched): "
+                      f"{n_new} new finding(s), best {best['tier']} at score {best['score']:.1f}")
+            self._pick("clues", q.query_id, rank, reason)
+            picked.append({"query_id": q.query_id, "term": q.term, "kind": q.angle.removeprefix("clue_"),
+                           "best_lead_id": best["lead_id"], "hop": q.hop, "reason": reason})
+        return picked
+
+    def _plan_paths(self, picked_clues: list[dict[str, Any]]) -> list[Query]:
+        issued = self.store.issued_pivot_terms()
+        topic = self.topic["topic"]
+        out = []
+        for clue in picked_clues:
+            term, kind = clue["term"], clue["kind"]
+            for path in ("primary", "corroboration"):
+                if (f"path_{path}", term.casefold()) in issued:
+                    continue
+                tmpl = self.paths["primary_domain"] if (path == "primary" and kind == "domain") else self.paths[path]
+                out.append(Query(
+                    query_id=f"{self.inv_id}:path_{path}:{short_id(path, normalize_identifier(term), n=8)}",
+                    topic_id=self.inv_id, angle=f"path_{path}", text=tmpl.format(term=term, topic=topic),
+                    term=term, parent_lead_id=clue["best_lead_id"], hop=clue["hop"] + 1))
+        return out

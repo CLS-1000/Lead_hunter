@@ -1,0 +1,303 @@
+{
+ "_note": "Captured from real moby-dork (CLS-1000/moby-dork) `matrix <query> --json --no-save`, 2026-11-22. Queries are synthetic.",
+ "matrix": {
+  "\"Acme Gateway\" filetype:pdf": [
+   {
+    "raw": "\"Acme Gateway\" filetype:pdf",
+    "hash_id": "b180b4d6723b267e",
+    "canonical": "{\"c\":[{\"n\":\"filetype\",\"t\":\"op\",\"v\":\"pdf\"},{\"t\":\"phrase\",\"v\":\"Acme Gateway\"}],\"t\":\"and\"}",
+    "dialect": "google",
+    "emitted": "\"Acme Gateway\" filetype:pdf",
+    "tokens": 2,
+    "diagnostics": []
+   },
+   {
+    "raw": "\"Acme Gateway\" filetype:pdf",
+    "hash_id": "b180b4d6723b267e",
+    "canonical": "{\"c\":[{\"n\":\"filetype\",\"t\":\"op\",\"v\":\"pdf\"},{\"t\":\"phrase\",\"v\":\"Acme Gateway\"}],\"t\":\"and\"}",
+    "dialect": "bing",
+    "emitted": "\"Acme Gateway\" filetype:pdf",
+    "tokens": 2,
+    "diagnostics": []
+   },
+   {
+    "raw": "\"Acme Gateway\" filetype:pdf",
+    "hash_id": "b180b4d6723b267e",
+    "canonical": "{\"c\":[{\"n\":\"filetype\",\"t\":\"op\",\"v\":\"pdf\"},{\"t\":\"phrase\",\"v\":\"Acme Gateway\"}],\"t\":\"and\"}",
+    "dialect": "github",
+    "emitted": "\"Acme Gateway\" extension:pdf",
+    "tokens": 2,
+    "diagnostics": []
+   },
+   {
+    "raw": "\"Acme Gateway\" filetype:pdf",
+    "hash_id": "b180b4d6723b267e",
+    "canonical": "{\"c\":[{\"n\":\"filetype\",\"t\":\"op\",\"v\":\"pdf\"},{\"t\":\"phrase\",\"v\":\"Acme Gateway\"}],\"t\":\"and\"}",
+    "dialect": "shodan",
+    "emitted": "",
+    "tokens": 2,
+    "diagnostics": [
+     "UNSUPPORTED: Operator 'filetype:' is not supported by shodan."
+    ]
+   },
+   {
+    "raw": "\"Acme Gateway\" filetype:pdf",
+    "hash_id": "b180b4d6723b267e",
+    "canonical": "{\"c\":[{\"n\":\"filetype\",\"t\":\"op\",\"v\":\"pdf\"},{\"t\":\"phrase\",\"v\":\"Acme Gateway\"}],\"t\":\"and\"}",
+    "dialect": "censys",
+    "emitted": "",
+    "tokens": 2,
+    "diagnostics": [
+     "UNSUPPORTED: Operator 'filetype:' is not supported by censys."
+    ]
+   },
+   {
+    "raw": "\"Acme Gateway\" filetype:pdf",
+    "hash_id": "b180b4d6723b267e",
+    "canonical": "{\"c\":[{\"n\":\"filetype\",\"t\":\"op\",\"v\":\"pdf\"},{\"t\":\"phrase\",\"v\":\"Acme Gateway\"}],\"t\":\"and\"}",
+    "dialect": "elasticsearch",
+    "emitted": {
+     "query": {
+      "bool": {
+       "must": [
+        {
+         "match_phrase": {
+          "content": "Acme Gateway"
+         }
+        },
+        {
+         "match": {
+          "file.extension": "pdf"
+         }
+        }
+       ]
+      }
+     }
+    },
+    "tokens": 2,
+    "diagnostics": []
+   }
+  ],
+  "\"CVE-2099-10002\" (site:.gov OR filetype:pdf)": [
+   {
+    "raw": "\"CVE-2099-10002\" (site:.gov OR filetype:pdf)",
+    "hash_id": "2149bcb3f0b2250f",
+    "canonical": "{\"c\":[{\"c\":[{\"n\":\"filetype\",\"t\":\"op\",\"v\":\"pdf\"},{\"n\":\"site\",\"t\":\"op\",\"v\":\".gov\"}],\"t\":\"or\"},{\"t\":\"phrase\",\"v\":\"CVE-2099-10002\"}],\"t\":\"and\"}",
+    "dialect": "google",
+    "emitted": "\"CVE-2099-10002\" (site:.gov OR filetype:pdf)",
+    "tokens": 3,
+    "diagnostics": []
+   },
+   {
+    "raw": "\"CVE-2099-10002\" (site:.gov OR filetype:pdf)",
+    "hash_id": "2149bcb3f0b2250f",
+    "canonical": "{\"c\":[{\"c\":[{\"n\":\"filetype\",\"t\":\"op\",\"v\":\"pdf\"},{\"n\":\"site\",\"t\":\"op\",\"v\":\".gov\"}],\"t\":\"or\"},{\"t\":\"phrase\",\"v\":\"CVE-2099-10002\"}],\"t\":\"and\"}",
+    "dialect": "bing",
+    "emitted": "\"CVE-2099-10002\" (site:.gov OR filetype:pdf)",
+    "tokens": 3,
+    "diagnostics": []
+   },
+   {
+    "raw": "\"CVE-2099-10002\" (site:.gov OR filetype:pdf)",
+    "hash_id": "2149bcb3f0b2250f",
+    "canonical": "{\"c\":[{\"c\":[{\"n\":\"filetype\",\"t\":\"op\",\"v\":\"pdf\"},{\"n\":\"site\",\"t\":\"op\",\"v\":\".gov\"}],\"t\":\"or\"},{\"t\":\"phrase\",\"v\":\"CVE-2099-10002\"}],\"t\":\"and\"}",
+    "dialect": "github",
+    "emitted": "",
+    "tokens": 3,
+    "diagnostics": [
+     "UNSUPPORTED: Operator 'site:' is not supported by github."
+    ]
+   },
+   {
+    "raw": "\"CVE-2099-10002\" (site:.gov OR filetype:pdf)",
+    "hash_id": "2149bcb3f0b2250f",
+    "canonical": "{\"c\":[{\"c\":[{\"n\":\"filetype\",\"t\":\"op\",\"v\":\"pdf\"},{\"n\":\"site\",\"t\":\"op\",\"v\":\".gov\"}],\"t\":\"or\"},{\"t\":\"phrase\",\"v\":\"CVE-2099-10002\"}],\"t\":\"and\"}",
+    "dialect": "shodan",
+    "emitted": "",
+    "tokens": 3,
+    "diagnostics": [
+     "UNSUPPORTED: OR grouping is not supported by shodan."
+    ]
+   },
+   {
+    "raw": "\"CVE-2099-10002\" (site:.gov OR filetype:pdf)",
+    "hash_id": "2149bcb3f0b2250f",
+    "canonical": "{\"c\":[{\"c\":[{\"n\":\"filetype\",\"t\":\"op\",\"v\":\"pdf\"},{\"n\":\"site\",\"t\":\"op\",\"v\":\".gov\"}],\"t\":\"or\"},{\"t\":\"phrase\",\"v\":\"CVE-2099-10002\"}],\"t\":\"and\"}",
+    "dialect": "censys",
+    "emitted": "",
+    "tokens": 3,
+    "diagnostics": [
+     "UNSUPPORTED: Operator 'filetype:' is not supported by censys."
+    ]
+   },
+   {
+    "raw": "\"CVE-2099-10002\" (site:.gov OR filetype:pdf)",
+    "hash_id": "2149bcb3f0b2250f",
+    "canonical": "{\"c\":[{\"c\":[{\"n\":\"filetype\",\"t\":\"op\",\"v\":\"pdf\"},{\"n\":\"site\",\"t\":\"op\",\"v\":\".gov\"}],\"t\":\"or\"},{\"t\":\"phrase\",\"v\":\"CVE-2099-10002\"}],\"t\":\"and\"}",
+    "dialect": "elasticsearch",
+    "emitted": {
+     "query": {
+      "bool": {
+       "must": [
+        {
+         "match_phrase": {
+          "content": "CVE-2099-10002"
+         }
+        },
+        {
+         "bool": {
+          "should": [
+           {
+            "match": {
+             "url.domain": ".gov"
+            }
+           },
+           {
+            "match": {
+             "file.extension": "pdf"
+            }
+           }
+          ],
+          "minimum_should_match": 1
+         }
+        }
+       ]
+      }
+     }
+    },
+    "tokens": 3,
+    "diagnostics": []
+   }
+  ],
+  "\"Acme Gateway\"": [
+   {
+    "raw": "\"Acme Gateway\"",
+    "hash_id": "9f3b99c4ebf12881",
+    "canonical": "{\"t\":\"phrase\",\"v\":\"Acme Gateway\"}",
+    "dialect": "google",
+    "emitted": "\"Acme Gateway\"",
+    "tokens": 1,
+    "diagnostics": []
+   },
+   {
+    "raw": "\"Acme Gateway\"",
+    "hash_id": "9f3b99c4ebf12881",
+    "canonical": "{\"t\":\"phrase\",\"v\":\"Acme Gateway\"}",
+    "dialect": "bing",
+    "emitted": "\"Acme Gateway\"",
+    "tokens": 1,
+    "diagnostics": []
+   },
+   {
+    "raw": "\"Acme Gateway\"",
+    "hash_id": "9f3b99c4ebf12881",
+    "canonical": "{\"t\":\"phrase\",\"v\":\"Acme Gateway\"}",
+    "dialect": "github",
+    "emitted": "\"Acme Gateway\"",
+    "tokens": 1,
+    "diagnostics": []
+   },
+   {
+    "raw": "\"Acme Gateway\"",
+    "hash_id": "9f3b99c4ebf12881",
+    "canonical": "{\"t\":\"phrase\",\"v\":\"Acme Gateway\"}",
+    "dialect": "shodan",
+    "emitted": "\"Acme Gateway\"",
+    "tokens": 1,
+    "diagnostics": []
+   },
+   {
+    "raw": "\"Acme Gateway\"",
+    "hash_id": "9f3b99c4ebf12881",
+    "canonical": "{\"t\":\"phrase\",\"v\":\"Acme Gateway\"}",
+    "dialect": "censys",
+    "emitted": "\"Acme Gateway\"",
+    "tokens": 1,
+    "diagnostics": []
+   },
+   {
+    "raw": "\"Acme Gateway\"",
+    "hash_id": "9f3b99c4ebf12881",
+    "canonical": "{\"t\":\"phrase\",\"v\":\"Acme Gateway\"}",
+    "dialect": "elasticsearch",
+    "emitted": {
+     "query": {
+      "match_phrase": {
+       "content": "Acme Gateway"
+      }
+     }
+    },
+    "tokens": 1,
+    "diagnostics": []
+   }
+  ],
+  "\"Portland Privacy Coalition": [
+   {
+    "raw": "\"Portland Privacy Coalition",
+    "hash_id": "",
+    "canonical": "",
+    "dialect": "google",
+    "emitted": "",
+    "tokens": 0,
+    "diagnostics": [
+     "PARSER ERROR: Unterminated double-quote in query."
+    ]
+   },
+   {
+    "raw": "\"Portland Privacy Coalition",
+    "hash_id": "",
+    "canonical": "",
+    "dialect": "bing",
+    "emitted": "",
+    "tokens": 0,
+    "diagnostics": [
+     "PARSER ERROR: Unterminated double-quote in query."
+    ]
+   },
+   {
+    "raw": "\"Portland Privacy Coalition",
+    "hash_id": "",
+    "canonical": "",
+    "dialect": "github",
+    "emitted": "",
+    "tokens": 0,
+    "diagnostics": [
+     "PARSER ERROR: Unterminated double-quote in query."
+    ]
+   },
+   {
+    "raw": "\"Portland Privacy Coalition",
+    "hash_id": "",
+    "canonical": "",
+    "dialect": "shodan",
+    "emitted": "",
+    "tokens": 0,
+    "diagnostics": [
+     "PARSER ERROR: Unterminated double-quote in query."
+    ]
+   },
+   {
+    "raw": "\"Portland Privacy Coalition",
+    "hash_id": "",
+    "canonical": "",
+    "dialect": "censys",
+    "emitted": "",
+    "tokens": 0,
+    "diagnostics": [
+     "PARSER ERROR: Unterminated double-quote in query."
+    ]
+   },
+   {
+    "raw": "\"Portland Privacy Coalition",
+    "hash_id": "",
+    "canonical": "",
+    "dialect": "elasticsearch",
+    "emitted": "",
+    "tokens": 0,
+    "diagnostics": [
+     "PARSER ERROR: Unterminated double-quote in query."
+    ]
+   }
+  ]
+ }
+}

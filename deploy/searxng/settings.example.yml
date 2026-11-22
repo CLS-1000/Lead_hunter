@@ -1,0 +1,16 @@
+# SearXNG settings for lead_hunter. Overlay on SearXNG's defaults.
+use_default_settings: true
+
+general:
+  instance_name: "lead_hunter search"
+
+server:
+  secret_key: "REPLACE_ME"     # setup command below writes a random key here
+  limiter: false               # local, single user: no bot limiter in the way of scripted queries
+  image_proxy: false
+
+search:
+  safe_search: 0
+  formats:                     # json is OFF by default; lead_hunter needs it
+    - html
+    - json

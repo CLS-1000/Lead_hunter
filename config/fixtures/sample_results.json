@@ -1,0 +1,120 @@
+{
+  "_note": "SYNTHETIC fixture data for offline demos and tests. Identifiers (CVE-2099-*, HB 9999) and stories are invented.",
+  "by_query_id": {},
+  "by_term": {
+    "Acme Gateway": [
+      {
+        "url": "https://www.cisa.gov/news-events/alerts/2026/11/18/acme-gateway-cve-2099-10001?utm_source=feed",
+        "title": "CISA Adds Acme Gateway CVE-2099-10001 to Known Exploited Vulnerabilities Catalog",
+        "snippet": "CISA added CVE-2099-10001, an authentication bypass in Acme Networks Acme Gateway firmware, to the KEV catalog on 2026-11-18. A related flaw, CVE-2099-10002, is under analysis. Patch guidance: https://acme.example/security/advisory-77",
+        "published_at": "2026-11-18T15:00:00Z"
+      },
+      {
+        "url": "https://www.securityweek.com/acme-gateway-flaw-exploited/",
+        "title": "Acme Gateway Authentication Flaw Exploited by Ember Lynx Group",
+        "snippet": "Researchers tie exploitation of CVE-2099-10001 in Acme Gateway appliances to the Ember Lynx group, which has targeted municipal networks since November 2026.",
+        "published_at": "2026-11-19T09:30:00Z"
+      },
+      {
+        "url": "https://www.bleepingcomputer.com/news/security/acme-gateway-cve-2099-10001-patch/",
+        "title": "Acme Networks patches actively exploited Acme Gateway bug",
+        "snippet": "Acme Networks released firmware 9.4.2 to fix CVE-2099-10001 after reports of exploitation in the wild. Admins should also review CVE-2099-10002.",
+        "published_at": "Wed, 19 Nov 2026 18:05:00 GMT"
+      },
+      {
+        "url": "https://newsroll.example/syndicated/acme-flaw-ember-lynx",
+        "title": "Acme Gateway Authentication Flaw Exploited by Ember Lynx Group",
+        "snippet": "Researchers tie exploitation of CVE-2099-10001 in Acme Gateway appliances to the Ember Lynx group, which has targeted municipal networks since November 2026.",
+        "published_at": "2026-11-19T10:00:00Z"
+      },
+      {
+        "url": "https://www.reddit.com/r/sysadmin/comments/abc123/acme_gateway_weird_logins/",
+        "title": "anyone else seeing weird logins on acme gateway boxes?",
+        "snippet": "started last week on our acme gateway, no idea if related to anything",
+        "published_at": "2026-11-15T22:10:00Z"
+      },
+      {
+        "url": "https://travel.example/gateway-arch-tours",
+        "title": "Gateway Arch Tours and Tickets",
+        "snippet": "Plan your visit to the Gateway Arch in St. Louis with timed-entry tickets.",
+        "published_at": "2026-10-01T00:00:00Z"
+      }
+    ],
+    "CVE-2099-10001": [
+      {
+        "url": "http://cisa.gov/news-events/alerts/2026/11/18/acme-gateway-cve-2099-10001/#details",
+        "title": "CISA Adds Acme Gateway CVE-2099-10001 to Known Exploited Vulnerabilities Catalog",
+        "snippet": "CISA added CVE-2099-10001, an authentication bypass in Acme Networks Acme Gateway firmware, to the KEV catalog on 2026-11-18. A related flaw, CVE-2099-10002, is under analysis. Patch guidance: https://acme.example/security/advisory-77",
+        "published_at": "2026-11-18T15:00:00Z"
+      },
+      {
+        "url": "https://nvd.nist.gov/vuln/detail/CVE-2099-10001",
+        "title": "NVD - CVE-2099-10001",
+        "snippet": "Authentication bypass in Acme Gateway firmware before 9.4.2 allows remote attackers to gain administrative access. Published 2026-11-17.",
+        "published_at": "2026-11-17T00:00:00Z"
+      }
+    ],
+    "HB 9999": [
+      {
+        "url": "https://olis.oregonlegislature.gov/liz/2027R1/Measures/Overview/HB9999",
+        "title": "HB 9999 - Relating to the Data Broker Registry",
+        "snippet": "HB 9999 expands the Data Broker Registry and requires annual disclosure. Public hearing scheduled 2026-11-24 in the House Committee On Business. See companion bill SB 1234.",
+        "published_at": "2026-11-20T00:00:00Z"
+      },
+      {
+        "url": "https://localnews.example/politics/oregon-data-broker-bill-hearing?fbclid=xyz",
+        "title": "Oregon lawmakers to hear data broker bill",
+        "snippet": "HB 9999 would tighten Oregon's Data Broker Registry; privacy advocates from Portland Privacy Coalition plan to testify.",
+        "published_at": "2026-11-20T12:00:00Z"
+      }
+    ],
+    "CVE-2099-10002": [
+      {
+        "url": "https://github.com/advisories/GHSA-2p3q-4r5v-6w7x",
+        "title": "Acme Gateway path traversal (CVE-2099-10002)",
+        "snippet": "GHSA-2p3q-4r5v-6w7x: path traversal in Acme Gateway web console, fixed in 9.4.2. Related to CVE-2099-10001 exploitation chain.",
+        "published_at": "2026-11-20T08:00:00Z"
+      }
+    ],
+    "Ember Lynx": [
+      {
+        "url": "https://threatintel.example/actors/ember-lynx",
+        "title": "Ember Lynx actor profile",
+        "snippet": "Ember Lynx is linked to intrusions via Acme Gateway CVE-2099-10001 and earlier VPN appliance flaws.",
+        "published_at": "2026-11-20T16:00:00Z"
+      }
+    ],
+    "SB 1234": [
+      {
+        "url": "https://olis.oregonlegislature.gov/liz/2027R1/Measures/Overview/SB1234",
+        "title": "SB 1234 - Relating to consumer data; companion to HB 9999",
+        "snippet": "SB 1234 mirrors HB 9999 data broker provisions in the Senate.",
+        "published_at": "2026-11-20T00:00:00Z"
+      }
+    ],
+    "Ember Lynx\" (site": [
+      {
+        "url": "https://www.cisa.gov/sites/default/files/2026-11/aa26-324a-ember-lynx.pdf",
+        "title": "Joint Advisory AA26-324A: Ember Lynx Targets Municipal Networks via Acme Gateway",
+        "snippet": "CISA and partners attribute exploitation of CVE-2099-10001 and CVE-2099-10002 in Acme Gateway to Ember Lynx. Indicators include staging infrastructure on lynxden.example. Published 2026-11-20.",
+        "published_at": "2026-11-20T20:00:00Z"
+      }
+    ],
+    "CVE-2099-10002\" (site": [
+      {
+        "url": "https://nvd.nist.gov/vuln/detail/CVE-2099-10002",
+        "title": "NVD - CVE-2099-10002",
+        "snippet": "Path traversal in the Acme Gateway web console before 9.4.2 allows reading arbitrary files. Published 2026-11-20.",
+        "published_at": "2026-11-20T00:00:00Z"
+      }
+    ],
+    "Ember Lynx\" Acme": [
+      {
+        "url": "https://www.reuters.com/technology/cybersecurity/ember-lynx-city-networks-2026-11-21/",
+        "title": "Hackers tied to Ember Lynx hit city networks through Acme Gateway flaw",
+        "snippet": "Two U.S. cities confirmed intrusions through Acme Gateway appliances; investigators linked the activity to Ember Lynx and CVE-2099-10001.",
+        "published_at": "2026-11-21T06:00:00Z"
+      }
+    ]
+  }
+}

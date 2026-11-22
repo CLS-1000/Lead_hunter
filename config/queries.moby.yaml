@@ -1,0 +1,174 @@
+# lead_hunter configuration
+# Everything here is a *current default*, not a law. Tune weights and thresholds
+# as you learn what signal actually looks like for your topics.
+
+version: 1
+
+storage:
+  jsonl_path: data_moby/ledger.jsonl      # append-only event ledger (source of truth)
+  sqlite_path: data_moby/index.sqlite     # rebuildable query index (WAL mode)
+  reports_dir: reports_moby
+
+search:
+  # fixture = offline, reads config/fixtures/sample_results.json (synthetic data)
+  # searxng = your own SearXNG instance (setup: deploy/searxng/README.md)
+  # http    = any other JSON search API (see search_client.HttpJsonBackend)
+  backend: searxng
+  searxng:
+    endpoint: "http://127.0.0.1:8080/search"
+    # extra_params: {format: json, safesearch: 0, language: en}   # defaults shown; override here
+    # extra_params: {format: json, safesearch: 0, engines: "google,bing,duckduckgo"}
+  fixture_path: config/fixtures/sample_results.json
+  http:
+    endpoint: "http://localhost:8080/search"   # your local or hosted search API
+    query_param: q
+    extra_params: {}                           # e.g. {count: 20}
+    api_key_env: LEAD_HUNTER_SEARCH_KEY        # read from env, never stored here
+    api_key_header: Authorization
+    api_key_prefix: "Bearer "
+    results_path: results                      # dotted path to the result list
+    field_map:                                 # backend field -> normalized field
+      url: url
+      title: title
+      snippet: snippet
+      published_at: published_at
+  rate_limit_per_sec: 0.5   # gentle: SearXNG's upstream engines throttle bursts
+  max_retries: 4
+  backoff_base_s: 0.5
+  backoff_max_s: 30.0
+  timeout_s: 20.0
+  max_results_per_query: 20
+
+# Optional: compile each query through moby-dork before it hits the search backend.
+# passthrough = run queries as written. moby_dork = `moby-dork matrix "<query>" --json --no-save`,
+# then run the dialect(s) in `engines`. Not installed -> falls back to passthrough.
+# Verified against moby-dork's real code 2026-11-22.
+query_compiler:
+  kind: moby_dork
+  moby_dork:
+    # If moby-dork isn't on PATH, use its venv path, e.g.
+    # ["/home/mjlak/tools/recon/moby-dork/.venv/bin/moby-dork", "matrix", "{query}", "--json"]
+    command: ["/home/mjlak/tools/recon/moby-dork/.venv/bin/moby-dork", "matrix", "{query}", "--json"]
+    engines: [google]          # text dialects: google, bing, github, shodan, censys
+    save_to_vault: false       # true = also save lead_hunter's queries to moby-dork's vault
+    timeout_s: 15
+    fallback_to_raw: true
+
+# Query angles: each watchlist topic is expanded into queries along these angles.
+# {term} is the entity/identifier/domain/format; {since} is the delta date.
+query_angles:
+  entity:     '"{entity}"'
+  identifier: '"{identifier}"'
+  filetype:   '"{entity}" filetype:{format}'
+  site:       'site:{domain} "{entity}"'
+  delta:      '"{entity}" after:{since}'
+  official:   '"{entity}" site:.gov'
+delta_window_days: 7
+
+watchlist:
+  - id: acme_vuln
+    topic: "Acme Gateway vulnerability disclosures"
+    entities: ["Acme Gateway", "Acme Networks"]
+    keywords: ["vulnerability", "advisory", "exploit", "patch"]
+    identifiers: ["CVE-2099-10001"]
+    formats: ["pdf"]
+    target_domains: ["cisa.gov", "nvd.nist.gov"]
+    angles: [entity, identifier, filetype, site, delta]
+
+  - id: or_hb9999
+    topic: "Oregon HB 9999 data-broker bill"
+    entities: ["HB 9999", "Data Broker Registry"]
+    keywords: ["oregon", "legislature", "data broker", "hearing"]
+    identifiers: ["HB 9999"]
+    formats: []
+    target_domains: ["oregonlegislature.gov"]
+    angles: [entity, identifier, site]
+
+# Extra (non-search) sources per run. Adapters live in collectors/source_adapters.py.
+sources:
+  - adapter: local_documents
+    query_id: local_docs
+    topic_id: acme_vuln
+    path: config/fixtures/docs        # .txt / .md / .html / .json files
+    enabled: true
+  # threat-signal-console: read its triaged signals (read-only) as evidence.
+  - adapter: threat_signal
+    query_id: tsc_signals
+    data_dir: ~/projects/threat-signal-console/data   # TSC's --data-dir / TSC_DATA_DIR
+    states: [ESCALATED, WATCHED]
+    tier_credibility: {1: 1.0, 2: 0.8, 3: 0.5, 4: 0.2}   # TSC source tier -> credibility
+    unmatched_topic_id: ""      # "" = skip signals that match no watchlist topic
+    enabled: false
+  # - adapter: rss
+  #   query_id: cisa_alerts_feed
+  #   topic_id: acme_vuln
+  #   url: https://www.cisa.gov/cybersecurity-advisories/all.xml
+  #   enabled: false
+
+extract:
+  # name -> regex. Matches become identifiers (strong pivot + corroboration keys).
+  identifier_patterns:
+    cve: '\bCVE-\d{4}-\d{4,7}\b'
+    ghsa: '\bGHSA(?:-[23456789cfghjmpqrvwx]{4}){3}\b'
+    sec_accession: '\b\d{10}-\d{2}-\d{6}\b'
+    federal_case: '\b\d{1,2}:\d{2}-(?:cv|cr|mj|bk)-\d{3,6}\b'
+    us_state_bill: '\b(?:HB|SB|HJR|SJR|HCR|SCR)\s?\d{1,5}\b'
+  max_candidate_entities: 15
+
+credibility:
+  default: 0.30
+  # Exact domain or parent domain match (sub.cisa.gov matches cisa.gov).
+  domains:
+    cisa.gov: 1.0
+    nvd.nist.gov: 1.0
+    sec.gov: 1.0
+    courtlistener.com: 0.85
+    oregonlegislature.gov: 1.0
+    github.com: 0.6
+    reuters.com: 0.8
+    apnews.com: 0.8
+    securityweek.com: 0.65
+    bleepingcomputer.com: 0.65
+    reddit.com: 0.2
+    pastebin.com: 0.15
+  # Any domain ending with one of these is treated as government/primary.
+  primary_suffixes: [".gov", ".mil", ".gov.uk", ".europa.eu"]
+  verification_primary_default: 0.95   # credibility for unlisted primary-suffix domains
+  # Local documents you placed on disk yourself.
+  file_scheme_credibility: 0.5
+
+scoring:
+  # Component weights (sum to 100). Each component is 0..1 before weighting.
+  weights:
+    credibility: 40
+    density: 20
+    novelty: 20
+    recency_velocity: 20
+  density_saturation: 6          # weighted signal count that maps to density 1.0
+  recency_half_life_days: 14
+  unknown_date_recency: 0.3
+  velocity_saturation_queries: 4 # distinct queries hitting a lead -> velocity 1.0
+  tiers:
+    tier_1_min_score: 70
+    tier_2_min_score: 40
+  verification:
+    # Tier 1 also requires ONE of these provenance rules — score alone never verifies.
+    primary_min_credibility: 0.9           # rule A: primary/high-cred source itself
+    corroboration_min_sources: 2           # rule B: identifier seen on N other domains...
+    corroboration_min_credibility: 0.6     # ...each at least this credible (mirrors excluded)
+
+# Investigate mode: uv run run.py --mode investigate --topic "..."
+investigate:
+  pick_leads: 3        # round 1 -> how many leads to follow
+  clues_per_lead: 3    # round 2 -> clues taken from each picked lead
+  pick_clues: 3        # how many clues get the two search paths
+  paths:               # round 3 templates; {term} = clue, {topic} = your topic
+    primary: '"{term}" (site:.gov OR filetype:pdf)'
+    corroboration: '"{term}" {topic}'
+    primary_domain: 'site:{term} filetype:pdf'
+
+pivot:
+  min_parent_score: 50
+  eligible_tiers: [tier_1_verified, tier_2_unverified]
+  term_types: [identifier, entity, domain]   # priority order
+  max_hops: 1

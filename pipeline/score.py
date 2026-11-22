@@ -1,0 +1,145 @@
+"""Rule-based, deterministic scoring (0-100) and tier assignment.
+
+`score_lead` is a pure function of (lead, context, config, now). The store
+builds the context (novelty at first sight, velocity, mirrors, corroboration);
+this module decides what those facts are worth.
+
+Verification is never inferred from score. Tier 1 needs score >= tier_1_min
+AND one explicit provenance rule:
+  A) the lead's own source is primary / high-credibility, or
+  B) one of its identifiers appears on >= N *other* domains that each meet the
+     corroboration credibility floor (mirrors / syndicated copies excluded).
+A high score without either rule stays Tier 2 with a reason saying so.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from pipeline.models import TIER_1, TIER_2, TIER_3, Lead, ScoreResult
+
+
+@dataclass(frozen=True)
+class ScoringContext:
+    first_novelty: float = 1.0
+    distinct_queries: int = 1
+    hit_count: int = 1
+    mirror_of: str | None = None
+    # identifier value -> other domains (not this lead's domain, not mirrors) carrying it
+    corroboration: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # extra on-target terms (e.g. the pivot term that produced this lead)
+    extra_terms: tuple[str, ...] = ()
+
+
+def credibility(domain: str, cfg: dict[str, Any]) -> float:
+    c = cfg.get("credibility", {})
+    if domain == "local-file":
+        return float(c.get("file_scheme_credibility", 0.5))
+    table: dict[str, float] = c.get("domains", {})
+    d = (domain or "").lower()
+    # exact, then walk up parent domains: a.b.cisa.gov -> b.cisa.gov -> cisa.gov
+    parts = d.split(".")
+    for i in range(len(parts) - 1):
+        cand = ".".join(parts[i:])
+        if cand in table:
+            return float(table[cand])
+    if any(d.endswith(sfx) for sfx in c.get("primary_suffixes", [])):
+        return float(c.get("verification_primary_default", 0.95))
+    return float(c.get("default", 0.3))
+
+
+def is_on_target(lead: Lead, topic: dict[str, Any], extra_terms: tuple[str, ...] = ()) -> bool:
+    """On-target = mentions a watchlist entity, a watchlist identifier, or the pivot
+    term that produced it. Keywords alone ('vulnerability') are too generic."""
+    if lead.extracted.entities_matched:
+        return True
+    text = f"{lead.title}\n{lead.snippet}".casefold()
+    # Ad hoc investigation topics: every significant word of the topic present counts as on-target.
+    words = topic.get("all_words") or []
+    if words and all(w.casefold() in text for w in words):
+        return True
+    terms = [*topic.get("identifiers", []), *extra_terms]
+    return any(t and t.casefold() in text for t in terms) or any(
+        v.casefold() in {t.casefold() for t in topic.get("identifiers", [])} for _, v in lead.extracted.identifiers
+    )
+
+
+def density(lead: Lead, cfg: dict[str, Any]) -> float:
+    e = lead.extracted
+    weighted = (
+        2.0 * len(e.identifiers)
+        + 1.5 * len(e.entities_matched)
+        + 0.5 * len(e.keywords_matched)
+        + min(2.0, 0.25 * len(e.entities_candidate))
+        + min(1.0, 0.5 * len(e.dates))
+        + min(1.0, 0.25 * len(e.urls))
+    )
+    sat = float(cfg.get("scoring", {}).get("density_saturation", 6))
+    return min(1.0, weighted / sat) if sat > 0 else 0.0
+
+
+def recency(published_at: str | None, now: datetime, cfg: dict[str, Any]) -> float:
+    s = cfg.get("scoring", {})
+    if not published_at:
+        return float(s.get("unknown_date_recency", 0.3))
+    pub = datetime.fromisoformat(published_at)
+    age_days = max(0.0, (now - pub).total_seconds() / 86400)
+    half_life = float(s.get("recency_half_life_days", 14))
+    return 0.5 ** (age_days / half_life) if half_life > 0 else 0.0
+
+
+def velocity(distinct_queries: int, cfg: dict[str, Any]) -> float:
+    sat = int(cfg.get("scoring", {}).get("velocity_saturation_queries", 4))
+    if sat <= 1:
+        return 1.0
+    return min(1.0, max(0, distinct_queries - 1) / (sat - 1))
+
+
+def score_lead(lead: Lead, ctx: ScoringContext, topic: dict[str, Any], cfg: dict[str, Any], now: datetime) -> ScoreResult:
+    s = cfg.get("scoring", {})
+    w = s.get("weights", {"credibility": 40, "density": 20, "novelty": 20, "recency_velocity": 20})
+    tiers = s.get("tiers", {})
+    t1, t2 = float(tiers.get("tier_1_min_score", 70)), float(tiers.get("tier_2_min_score", 40))
+    ver = s.get("verification", {})
+
+    meta = lead.source_meta or {}
+    # An adapter-supplied credibility (e.g. a threat-signal-console source tier)
+    # replaces the domain table: the URL of a catalog entry says less than its tier.
+    cred = float(meta["credibility"]) if meta.get("credibility") is not None else credibility(lead.domain, cfg)
+    comps = {
+        "credibility": cred,
+        "density": density(lead, cfg),
+        "novelty": max(0.0, min(1.0, ctx.first_novelty)),
+        "recency_velocity": 0.7 * recency(lead.published_at, now, cfg) + 0.3 * velocity(ctx.distinct_queries, cfg),
+    }
+    breakdown = {k: round(float(w.get(k, 0)) * v, 2) for k, v in comps.items()}
+    score = round(min(100.0, sum(breakdown.values())), 2)
+    breakdown |= {f"{k}_raw": round(v, 4) for k, v in comps.items()}
+
+    if ctx.mirror_of:
+        return ScoreResult(score, TIER_3, (f"duplicate_content_mirror_of:{ctx.mirror_of}",), breakdown)
+    if str(meta.get("analyst_call", "")).upper() == "NOISE":
+        # A human already looked at this upstream and called it noise; respect that.
+        return ScoreResult(score, TIER_3, (f"analyst_verdict:NOISE ({meta.get('origin', 'upstream')})",), breakdown)
+    if not is_on_target(lead, topic, ctx.extra_terms):
+        return ScoreResult(score, TIER_3, ("off_target: no watchlist entity/identifier/pivot term",), breakdown)
+    if score < t2:
+        return ScoreResult(score, TIER_3, (f"low_score<{t2:g}",), breakdown)
+
+    if score >= t1:
+        if cred >= float(ver.get("primary_min_credibility", 0.9)):
+            src = meta.get("source_name") or lead.domain
+            return ScoreResult(score, TIER_1, (f"primary_source:{src}(cred={cred:g})",), breakdown, "primary_source")
+        floor = float(ver.get("corroboration_min_credibility", 0.6))
+        need = int(ver.get("corroboration_min_sources", 2))
+        for ident in sorted(ctx.corroboration):
+            good = sorted({d for d in ctx.corroboration[ident] if credibility(d, cfg) >= floor})
+            if len(good) >= need:
+                return ScoreResult(
+                    score, TIER_1, (f"corroborated:{ident} by {','.join(good)}",), breakdown, "corroboration"
+                )
+        return ScoreResult(score, TIER_2, ("high_score_unverified: needs primary confirmation or corroboration",), breakdown)
+
+    return ScoreResult(score, TIER_2, ("plausible: needs primary confirmation or pivot",), breakdown)

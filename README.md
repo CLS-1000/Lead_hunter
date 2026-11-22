@@ -1,0 +1,127 @@
+# lead_hunter
+
+A deterministic lead-hunting CLI. It collects results, dedupes them, scores them by rules and assigns tiers, then pivots on the strongest leads. Collection, deduplication and scoring are plain code, so the same inputs always give the same scores and tiers. An LLM can be plugged in only after records are scored and stored, through the optional `Summarizer` hook in `report/render_brief.py`. It can annotate the brief but can never change a score or tier.
+
+## Quick start
+
+```bash
+uv sync
+uv run pytest
+uv run run.py --mode investigate --topic "Acme Gateway"   # investigate one topic; run again to dig further
+uv run run.py --mode watchlist              # expand watchlist -> collect -> score -> brief
+uv run run.py --mode pivot --top-pivots 5   # second hop from tier 1/2 leads
+uv run run.py --mode report-only --json     # re-render the World State Brief (+ JSON) from the index
+uv run run.py --mode report-only --export-stix reports/lead_hunter.stix.json   # hand leads to threat-signal-console
+uv run run.py --mode watchlist --dry-run    # query plan + preview, writes nothing
+uv run run.py --rebuild-index               # rebuild SQLite from the JSONL ledger
+uv run run.py --mode watchlist --now 2026-11-21T12:00:00Z   # pin "now" for reproducible scores
+```
+
+**Live search:** run your own SearXNG instance (`deploy/searxng/README.md` has the setup commands), then:
+
+```bash
+uv run run.py --backend searxng --check-search
+uv run run.py --backend searxng --mode investigate --topic "your topic"
+```
+
+Out of the box it runs offline against `config/fixtures/sample_results.json`. That file is **synthetic** data: the `CVE-2099-*` and `HB 9999` identifiers and stories are made up.
+
+## Layout
+
+| Path | Role |
+|---|---|
+| `config/queries.yaml` | Watchlist, query angles, credibility weights, scoring weights, tier thresholds, verification rules, pivot settings |
+| `collectors/search_client.py` | Backend protocol, rate limiter, retries with exponential backoff and jitter, result normalization |
+| `collectors/source_adapters.py` | `search`, `rss`, `local_documents` adapters → `RawRecord` with `fetched_at`, `query_id`, `source_url`, `raw_hash` |
+| `pipeline/canonical.py` | URL/identifier normalization, `canonical_hash`, `content_hash`, `raw_hash` |
+| `pipeline/extract.py` | Pulls out entities, identifiers, domains, dates and URLs (pure functions; the evidence is never changed) |
+| `pipeline/score.py` | 0–100 score built from credibility, density, novelty and recency/velocity, plus tier assignment |
+| `pipeline/store.py` | Append-only JSONL ledger, then a SQLite index (WAL mode); replay and rebuild |
+| `pipeline/runner.py` | Runs the watchlist, pivot and report-only modes |
+| `report/render_brief.py` | World State Brief in two forms with identical text: print HTML and Markdown, plus optional JSON |
+| `report/export_stix.py` | Tier 1/2 leads → STIX 2.1 bundle for threat-signal-console |
+| `collectors/query_compiler.py` | Optional moby-dork step: one query → engine dialects |
+| `run.py` | CLI |
+
+## How the guarantees work
+
+- **Append-only:** each change is first written to `data/ledger.jsonl` (with `fsync`) and only then applied to SQLite. If the SQLite step fails, the event is already on disk, and `--rebuild-index` replays the ledger into a fresh index. A torn final line makes the rebuild stop with an error instead of being skipped.
+- **Evidence fingerprint:** `raw_hash` covers only the evidence fields (`pipeline/canonical.evidence_key`), never how a result was found, how it ranked, or its triage state. Search hits hash the normalized URL, title and date; feeds add the item text; local files hash the whole file; console records hash the console's own observation ID and content hash. The full payload is still stored. If evidence already on file turns up under a new path (a moved file), it stays with its original lead. Records carry `hash_version` (now 2).
+- **Dedup:** each lead is identified by `canonical_hash`, the hash of the normalized URL. Normalization treats http and https as the same and drops `www.`, tracking params, fragments and default ports. Re-running a watchlist bumps `hit_count` and `last_seen_at` and keeps the earliest `first_seen_at`. It never adds a second row for the same lead. `raw_hash` covers only the payload, so the same result found by five queries counts as one distinct payload with five hits.
+- **Tiers:** a high score alone never verifies a lead. `tier_1_verified` needs score ≥ `tier_1_min_score` **and** one of these:
+  - (A) the source itself is primary or high-credibility, or
+  - (B) one of the lead's identifiers appears on ≥ 2 other domains that each meet the credibility floor. Mirrors don't count.
+
+  A high score with neither stays `tier_2_unverified`, and the brief says why. `tier_3_discarded` covers mirrors (copies of an earlier lead's text), off-target hits (no watchlist entity, identifier or pivot term) and scores under `tier_2_min_score`.
+- **Novelty is frozen at first sight**, so re-runs don't wear down a lead's score. Recency uses a 14-day half-life. An unknown publish date gets a fixed 0.3; the tool doesn't guess one.
+- **Pivots:** terms come from tier 1/2 leads with score ≥ `min_parent_score`. They are ranked identifier > entity > domain, then by total parent score. Terms already on the watchlist or already pivoted are skipped. Child leads carry `parent_lead_id` and `hop`, and `max_hops` caps the depth.
+
+## Investigate a topic
+
+```bash
+uv run run.py --mode investigate --topic "your topic in plain words"
+uv run run.py --mode investigate --topic "your topic in plain words" --pick-leads 4 --pick-clues 2
+uv run run.py --mode report-only --topic "your topic in plain words"     # re-print the brief
+```
+
+There's no config to edit: the topic itself becomes the watchlist entry. A result counts as on-target when it contains the whole phrase or every significant word of it. One run has three rounds:
+
+1. **Leads:** search the topic as an exact phrase, as a PDF, on .gov sites and over the last week, then score everything.
+2. **Clues:** take the strongest leads (verified first, then by score). From each one, collect the IDs, names and other sites it mentions that your topic didn't, and search each of them.
+3. **Paths:** take the clues whose searches brought back new scored evidence, not just the lead they came from. Give each one two searches: the **official record** (`.gov` or PDF) and **independent coverage** (the clue plus your topic).
+
+**Picks:** every pick is a fixed rule written to the ledger with its reason. A clue with nothing behind it is not followed.
+
+**Going again:** running the same topic again follows the strongest leads not yet followed, including the previous run's findings. Clues and paths are never searched twice, so each run reaches one ring further out.
+
+**Output:** the brief adds a **Web of Possibilities** section. It's a ring diagram running topic → leads → clues → paths → findings, with a dashed line wherever a search came back to something already on the web. Under it, **The Trail** spells out the same web as an indented list with the full text of every node.
+
+## The brief
+
+Every run writes `reports/<Brief ID>.html` and `.md` in the Notitia Civica World State Brief format:
+- **Layout:** full masthead on page 1, then a running head with the section name on every later page. Pearl paper, three ruled columns, and no paragraph, row, signal or lead split across columns or pages.
+- **Sections:** Bottom Line, Status, Signals, Discarded, Leads and Sources.
+- **Signal entries:** each one gives what happened, the evidence and its provenance, the verification level, and any counter-evidence.
+- **Leads:** written as paste-ready research prompts with a scope, what to check, and what would confirm or rule each one out.
+- **Text:** every line is a stored fact or a rule outcome, and the HTML and Markdown versions carry identical text (a test checks this). Print the HTML from the browser to get a PDF.
+
+## threat-signal-console and moby-dork
+
+**threat-signal-console → lead_hunter.** Enable the `threat_signal` source in `config/queries.yaml` and point `data_dir` at the console's data folder.
+- **Read-only:** it opens the console's index read-only and never writes to it.
+- **What comes in:** escalated and watched signals arrive with the console's source tier, used as credibility (tier 1 → 1.0), plus its gate state and reason.
+- **Analyst calls:** a NOISE verdict sends the lead to Tier 3.
+- **Not auto-verified:** a signal the console escalated is not automatically Tier 1 here. It still needs a primary record or corroboration.
+
+**lead_hunter → threat-signal-console.** `--export-stix PATH` writes Tier 1/2 leads that name a CVE as STIX `report` objects. Add the file to the console's `sources.toml`:
+
+```toml
+[[source]]
+id = "lead-hunter"
+name = "lead_hunter export"
+kind = "stix"
+tier = 3
+path = "/path/to/lead_hunter/reports/lead_hunter.stix.json"
+```
+
+**Loop guard.** Leads that came from the console are never exported. The console's observations of lead_hunter's own exports (labelled `lead_hunter`) are never read back. This stops one source from counting as its own corroboration.
+
+**moby-dork.** Set `query_compiler.kind: moby_dork`, and each watchlist, clue and path query runs through `moby-dork matrix "<query>" --json --no-save` first. This was checked against moby-dork's real code and output on 2026-11-22.
+- **Engines:** the dialects listed in `engines` run through the search backend. Each raw hit records its dialect (`engine`) and moby-dork's query fingerprint (`compiled_id`), which is the same ID moby-dork's vault uses.
+- **Dates:** moby-dork has no date operators, so `after:`/`before:` are removed before compiling. The backend still applies its own "last week" filter.
+- **Bad queries:** a query moby-dork can't parse is reported and not searched.
+- **Vault:** lead_hunter's queries stay out of moby-dork's vault unless you set `save_to_vault: true`.
+- **Not installed:** if moby-dork isn't on PATH, set `command` to its venv path, or queries run as written.
+
+## Assumptions in the stubs (where to wire live sources)
+
+1. **Search backend.** `backend: http` turns on `HttpJsonBackend`, a generic JSON GET client. It sends `?{query_param}=<query>`, follows `results_path` to the result list, and maps fields with `field_map`. The API key is read from the environment variable named in `api_key_env` and never stored in config. HTTP 429, 5xx and timeouts are retried; any other 4xx fails at once. If your API doesn't fit this shape, write a class with `name` and `search(query) -> list[dict]` and register it with `@register_backend("name")`.
+2. **Query syntax.** The angle templates use web-search operators (`site:`, `filetype:`, `after:`). Edit `query_angles` if your backend speaks a different syntax.
+3. **Rate limiting** applies per client process. The fixture backend skips pacing.
+4. **Dates.** `published_at` comes only from what the source provides, as ISO-8601 or RFC-2822. Dates found inside the text go into `extracted.dates` and are never used as the publish date.
+5. **Candidate entities** come from a simple capitalized-phrase pass over the snippet, not the title, because Title Case titles are mostly noise. It's deterministic but rough. A real NER model would slot into `pipeline/extract.candidate_entities`.
+6. **RSS and local docs.** `RssAdapter` accepts an injectable `fetch_bytes`, so you can swap in caching or auth. `local_documents` reads `.txt`, `.md`, `.html` and `.json` files from a folder and gives them `file://` provenance at 0.5 credibility.
+
+## Data
+
+`data/` (ledger + index) and `reports/` are created on first run. Delete both to start fresh; delete only `data/index.sqlite*` and run `--rebuild-index` to prove the ledger is complete.
