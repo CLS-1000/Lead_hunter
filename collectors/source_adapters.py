@@ -49,7 +49,8 @@ class SourceAdapter(Protocol):
     def fetch(self, query: Query, *, fetched_at: str) -> list[RawRecord]: ...
 
 
-def _record(query: Query, adapter: str, source_url: str, payload: dict[str, Any], fetched_at: str) -> RawRecord:
+def _record(query: Query, adapter: str, source_url: str, payload: dict[str, Any], fetched_at: str,
+            retrieval: dict[str, Any] | None = None) -> RawRecord:
     return RawRecord(
         raw_hash=evidence_hash(adapter, payload),
         hash_version=HASH_VERSION,
@@ -63,6 +64,7 @@ def _record(query: Query, adapter: str, source_url: str, payload: dict[str, Any]
         hop=query.hop,
         engine=query.engine,
         compiled_id=query.compiled_id,
+        retrieval=dict(retrieval or {}),
     )
 
 
@@ -87,7 +89,7 @@ class SearchAdapter:
                 "published_at": r.published_at,
                 "source_fields": r.raw,
             }
-            records.append(_record(query, self.name, r.url, payload, fetched_at))
+            records.append(_record(query, self.name, r.url, payload, fetched_at, r.retrieval))
         return records
 
 

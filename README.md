@@ -24,6 +24,19 @@ uv run run.py --backend searxng --check-search
 uv run run.py --backend searxng --mode investigate --topic "your topic"
 ```
 
+**Search cache (replayable runs):** live search results change from minute to minute, so record them once and replay them:
+
+```bash
+uv run run.py --backend searxng --mode investigate --topic "your topic" --search-cache cache/mytopic          # record
+uv run run.py --backend searxng --mode investigate --topic "your topic" --search-cache cache/mytopic \
+    --search-cache-mode replay-only                                                                            # never go live
+```
+
+- **One file per request:** `DIR/<key>.json`, where the key is sha256 of the backend name, the exact query text and all request params. The file holds the request, when it was fetched live (`fetched_at`) and the response body as received. Request headers, which can carry API keys, are never stored.
+- **record** (default): a request already in the cache is served from it, and anything else goes live and is saved.
+- **replay-only:** never goes live. A missing entry stops the run with `search cache miss: ...` and exit code 3. It's never treated as "no results".
+- **Provenance:** every `raw_hit` in the ledger carries `retrieval`, with `{"source": "cache"}` or `{"source": "live"}`, plus the cache key and live `fetched_at` when a cache is in use. A query that only one run sent is a live, `record`-mode entry in that run's ledger.
+
 Out of the box it runs offline against `config/fixtures/sample_results.json`. That file is **synthetic** data: the `CVE-2099-*` and `HB 9999` identifiers and stories are made up.
 
 ## Layout
@@ -41,6 +54,7 @@ Out of the box it runs offline against `config/fixtures/sample_results.json`. Th
 | `report/render_brief.py` | World State Brief in two forms with identical text: print HTML and Markdown, plus optional JSON |
 | `report/export_stix.py` | Tier 1/2 leads → STIX 2.1 bundle for threat-signal-console |
 | `collectors/query_compiler.py` | Optional moby-dork step: one query → engine dialects |
+| `collectors/search_cache.py` | `--search-cache`: one JSON file per search request; record / replay-only |
 | `run.py` | CLI |
 
 ## How the guarantees work

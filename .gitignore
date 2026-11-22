@@ -10,3 +10,6 @@ reports*/
 
 # holds the SearXNG secret key; the tracked template is settings.example.yml
 deploy/searxng/settings.yml
+
+# recorded search responses (--search-cache)
+cache/

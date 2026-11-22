@@ -14,6 +14,7 @@ import logging
 import sys
 from datetime import UTC, datetime
 
+from collectors.search_cache import SearchCacheMiss
 from collectors.search_client import SearchClient
 from pipeline.config import build_watchlist_queries, load_config, resolve_path
 from pipeline.investigate import Investigation, topic_from_text
@@ -42,6 +43,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--check-search", nargs="?", const="Oregon Legislature", metavar="QUERY",
                    help="send one test query to the configured search backend and exit")
     p.add_argument("--backend", help="override search.backend for this run (fixture, searxng, http)")
+    p.add_argument("--search-cache", metavar="DIR",
+                   help="store every search response in DIR (one JSON file per request) and serve repeats from it")
+    p.add_argument("--search-cache-mode", choices=["record", "replay-only"], default="record",
+                   help="record (default): cache hit if present, else live + save. "
+                        "replay-only: never go live; a missing entry stops the run with an error")
     p.add_argument("--rebuild-index", action="store_true", help="rebuild SQLite from the JSONL ledger, then exit")
     p.add_argument("--now", help="ISO timestamp to use as 'now' (reproducible scoring)")
     p.add_argument("-v", "--verbose", action="store_true")
@@ -54,6 +60,19 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_config(args.config)
     if args.backend:
         cfg.setdefault("search", {})["backend"] = args.backend
+    if args.search_cache:
+        cfg.setdefault("search", {})["cache"] = {"dir": args.search_cache, "mode": args.search_cache_mode}
+    elif args.search_cache_mode != "record":
+        print("--search-cache-mode needs --search-cache DIR", file=sys.stderr)
+        return 2
+    try:
+        return _main(args, cfg)
+    except SearchCacheMiss as exc:
+        print(f"search cache miss: {exc}", file=sys.stderr)
+        return 3
+
+
+def _main(args: argparse.Namespace, cfg: dict) -> int:
     if args.check_search:
         return check_search(cfg, args.check_search)
     now = datetime.fromisoformat(args.now) if args.now else datetime.now(UTC)
@@ -89,6 +108,8 @@ def main(argv: list[str] | None = None) -> int:
                                 pick_clues=args.pick_clues)
             ist = inv.run()
             print(f"{ist.run_id} [investigate] {ist.inv_id} " + json.dumps(ist.as_dict()))
+            if inv.runner.client.cache is not None:
+                print(f"  search cache {inv.runner.client.cache.dir}: " + json.dumps(inv.runner.client.cache.stats))
             for p in ist.picked_leads:
                 print(f"  lead  {p['title'][:70]!r}  ({p['reason']})")
             for c in ist.picked_clues:
