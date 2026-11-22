@@ -21,6 +21,10 @@ from typing import Any
 
 from pipeline.models import TIER_1, TIER_2, TIER_3, Lead, ScoreResult
 
+# Hosts that are government even without a .gov suffix: US state domains like
+# secure.sos.state.or.us (the older state.<postal code>.us namespace).
+DEFAULT_PRIMARY_HOST_PATTERNS = (r"(?:^|\.)state\.[a-z]{2}\.us$",)
+
 
 @dataclass(frozen=True)
 class ScoringContext:
@@ -46,7 +50,8 @@ def credibility(domain: str, cfg: dict[str, Any]) -> float:
         cand = ".".join(parts[i:])
         if cand in table:
             return float(table[cand])
-    if any(d.endswith(sfx) for sfx in c.get("primary_suffixes", [])):
+    if any(d.endswith(sfx) for sfx in c.get("primary_suffixes", [])) or any(
+            re.search(pat, d) for pat in c.get("primary_host_patterns", DEFAULT_PRIMARY_HOST_PATTERNS)):
         return float(c.get("verification_primary_default", 0.95))
     return float(c.get("default", 0.3))
 

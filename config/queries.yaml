@@ -133,6 +133,8 @@ credibility:
     pastebin.com: 0.15
   # Any domain ending with one of these is treated as government/primary.
   primary_suffixes: [".gov", ".mil", ".gov.uk", ".europa.eu"]
+  # Hosts matching any of these regexes are also government/primary (US state domains: *.state.or.us).
+  primary_host_patterns: ['(?:^|\.)state\.[a-z]{2}\.us$']
   verification_primary_default: 0.95   # credibility for unlisted primary-suffix domains
   # Local documents you placed on disk yourself.
   file_scheme_credibility: 0.5
