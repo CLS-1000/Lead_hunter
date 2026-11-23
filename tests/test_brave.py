@@ -137,7 +137,7 @@ def check(brave, capsys, monkeypatch=None):
 def test_check_search_brave_ok_with_operators_applied_and_on_site(brave, capsys):
     BraveStandin.results = GOV
     code, out = check(brave, capsys)
-    assert code == 0 and "\nOK: brave honour" in out
+    assert code == 0 and "\nOK: brave honours quotes and site:" in out
     assert [r["params"]["q"] for r in BraveStandin.seen] == ['"Acme Gateway"', '"Acme Gateway" site:.gov']
     assert FAKE_KEY not in out
 

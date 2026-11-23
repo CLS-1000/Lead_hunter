@@ -75,3 +75,10 @@ def test_check_search_cli_prints_verdict_and_exit_code(searx, capsys, status, co
     out = capsys.readouterr().out
     assert f"{status}: because" in out
     assert [q["q"] for q in SEEN] == ['"Acme Gateway"', '"Acme Gateway" site:.gov']  # plain + operator test
+
+
+def test_verdict_wording_agrees_with_the_number_of_engines():
+    one = {"brave": {"plain_usable": 2, "usable": 2, "quotes": True, "site": True}}
+    two = {e: dict(one["brave"]) for e in ("google", "brave")}
+    assert verdict(one) == ("OK", "brave honours quotes and site:")
+    assert verdict(two) == ("OK", "brave, google honour quotes and site:")
