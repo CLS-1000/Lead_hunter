@@ -107,6 +107,8 @@ There's no config to edit: the topic itself becomes the watchlist entry. A resul
 
 **Picks:** every pick is a fixed rule written to the ledger with its reason. A clue with nothing behind it is not followed. Each pick round takes at most one lead per site: a site already picked is skipped, and a clue stands on its best finding from a site no earlier clue used.
 
+**Cost warning:** before a live run (any backend except the fixture), investigate prints a request plan. It gives the exact round-1 query count and how many of those the search cache already holds, plus a ceiling for rounds 2–3 (`pick_leads × clues_per_lead` clues and `pick_clues × 2` paths). Which round 2–3 requests the cache will answer depends on round 1, so it can't be known in advance. Retries can add up to `max_retries` per request.
+
 **Going again:** running the same topic again follows the strongest leads not yet followed, including the previous run's findings. Clues and paths are never searched twice, so each run reaches one ring further out.
 
 **Output:** the brief adds a **Web of Possibilities** section. It's a ring diagram running topic → leads → clues → paths → findings, with a dashed line wherever a search came back to something already on the web. Under it, **The Trail** spells out the same web as an indented list with the full text of every node.

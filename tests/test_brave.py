@@ -170,3 +170,47 @@ def test_check_search_brave_says_plainly_when_the_monthly_window_is_at_zero(brav
     code, out = check(brave, capsys)
     assert "monthly window (2592000s): 0 requests remaining" in out
     assert "resets in 679684s (7.9 days)" in out
+
+
+# --- commit 5: request plan / cost warning before a live investigate run -----------------------
+
+def cli_brave_config(tmp_path, endpoint, run_dir="run"):
+    import yaml
+    from tests.conftest import ROOT
+    cfg = yaml.safe_load((ROOT / "config" / "queries.yaml").read_text())
+    cfg["search"]["backend"] = "brave"
+    cfg["search"]["brave"] = {"endpoint": endpoint, "rate_limit_per_sec": 0}
+    conf = tmp_path / run_dir / "config" / "q.yaml"
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    conf.write_text(yaml.safe_dump(cfg))
+    return conf
+
+
+def test_request_plan_counts_round1_ceiling_and_cache(cfg, store, tmp_path):
+    from collectors.search_cache import SearchCache
+    from collectors.search_client import FixtureBackend
+    from pipeline.investigate import Investigation
+    from tests.conftest import NOW, ROOT
+    fixture = ROOT / "config" / "fixtures" / "sample_results.json"
+    cache = SearchCache(tmp_path / "cache")
+    warm = SearchClient(FixtureBackend(fixture), rate_limit_per_sec=0, cache=cache)
+    inv = Investigation(cfg, store, warm, "Acme Gateway", now=NOW)
+    first = inv.round1_queries()[0]
+    warm.search(first)                                   # one round-1 request already recorded
+    plan = inv.request_plan()
+    assert plan["round1"] == len(inv.round1_queries()) == 4
+    assert plan["round1_cached"] == 1 and plan["round1_live"] == 3
+    assert plan["clues_max"] == 3 * 3 and plan["paths_max"] == 3 * 2
+    assert plan["live_max"] == 3 + 9 + 6
+
+
+def test_live_investigate_prints_the_request_plan_first(brave, tmp_path, capsys):
+    import run
+    conf = cli_brave_config(tmp_path, brave)
+    assert run.main(["--config", str(conf), "--mode", "investigate", "--topic", "Acme Gateway", "--no-report",
+                     "--search-cache", str(tmp_path / "cache")]) == 0
+    out = capsys.readouterr().out
+    plan = out.split("\n", 1)[0]
+    assert plan.startswith("request plan (brave): round 1: 4 queries, 0 answered by the cache, 4 live")
+    assert "rounds 2-3: at most 9 clue + 6 path queries" in out
+    assert "at most 19 live requests" in out

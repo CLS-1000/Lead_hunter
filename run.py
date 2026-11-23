@@ -118,6 +118,8 @@ def _main(args: argparse.Namespace, cfg: dict) -> int:
             inv = Investigation(cfg, store, SearchClient.from_config(cfg), args.topic, now=now,
                                 pick_leads=args.pick_leads, clues_per_lead=args.clues_per_lead,
                                 pick_clues=args.pick_clues)
+            if cfg.get("search", {}).get("backend", "fixture") != "fixture":
+                print_request_plan(inv.request_plan())
             ist = inv.run()
             print(f"{ist.run_id} [investigate] {ist.inv_id} " + json.dumps(ist.as_dict()))
             print_dropped(inv.runner.client)
@@ -163,6 +165,18 @@ def print_dropped(client: SearchClient) -> None:
     for reason, per in sorted(client.stats.get("dropped", {}).items()):
         detail = ", ".join(f"{eng} {n}" for eng, n in sorted(per.items(), key=lambda kv: (-kv[1], kv[0])))
         print(f"  search dropped {sum(per.values())} result(s), {labels.get(reason, reason)}: {detail}")
+
+
+def print_request_plan(p: dict) -> None:
+    """Cost warning before a live investigate run."""
+    print(f"request plan ({p['backend']}): round 1: {p['round1']} queries, {p['round1_cached']} answered by the "
+          f"cache, {p['round1_live']} live")
+    print(f"  rounds 2-3: at most {p['clues_max']} clue + {p['paths_max']} path queries; the cache answers any "
+          f"already recorded (which ones depends on round 1)")
+    if p["replay_only"]:
+        print("  replay-only: nothing goes live; a request missing from the cache stops the run")
+    else:
+        print(f"  at most {p['live_max']} live requests in all, plus up to {p['max_retries']} retries each")
 
 
 def print_rate_limit(client: SearchClient) -> None:
