@@ -120,6 +120,7 @@ extract:
     federal_case: '\b\d{1,2}:\d{2}-(?:cv|cr|mj|bk)-\d{3,6}\b'
     us_state_bill: '\b(?:HB|SB|HJR|SJR|HCR|SCR)\s?\d{1,5}\b'
   max_candidate_entities: 15
+  code_citations: [or]   # state code citations as identifiers (OAR 441-840, ORS 646A.593); see pipeline/code_citations.py
 
 credibility:
   default: 0.30

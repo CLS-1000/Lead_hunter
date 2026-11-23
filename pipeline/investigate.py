@@ -26,6 +26,7 @@ from typing import Any
 from collectors.search_client import SearchClient
 from pipeline.bills import compatible, parse_bill, qualify_identifiers, session_year
 from pipeline.canonical import normalize_identifier, short_id
+from pipeline.code_citations import find_citations
 from pipeline.config import build_watchlist_queries
 from pipeline.extract import DEFAULT_ID_PATTERNS, find_identifiers
 from pipeline.models import TIER_1, TIER_2, Query
@@ -146,6 +147,7 @@ def topic_from_text(text: str, cfg: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("topic is empty")
     patterns = cfg.get("extract", {}).get("identifier_patterns") or DEFAULT_ID_PATTERNS
     idents = [v for _, v in qualify_identifiers(find_identifiers(text, patterns), text)]
+    idents += [v for _, v in find_citations(text, cfg.get("extract", {}).get("code_citations", ["or"]))]
     words = []
     for w in WORD_RE.findall(text):
         if _significant(w) and w not in words:

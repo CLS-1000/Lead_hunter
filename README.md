@@ -114,6 +114,13 @@ There's no config to edit: the topic itself becomes the watchlist entry. A resul
 - **State:** taken from the host (`oregonlegislature.gov`, `*.or.us`), or from the text when it names exactly one state.
 - **Matching:** the same number with two different known sessions is two different bills. A clue `OR HB 4017 (2022)` doesn't match a 2016 page about another HB 4017. A bill clue is searched with its session year: `"HB 4017" Oregon 2022`.
 
+**Code citations:** Oregon Administrative Rules and Oregon Revised Statutes are identifiers too, normalized like bills:
+- **Rules:** `OAR 441-840` (a division) and `OAR 441-840-0010` (a rule). Also read from `Or. Admin. R./Code`, and from "Chapter 441, Division 840".
+- **Statutes:** `ORS 646A.593`.
+- **What's ignored:** a bare rule number without its prefix (it looks like an Oregon phone number) and a "Division 840" with no chapter next to it.
+
+The jurisdictions are listed in `extract.code_citations`, default `[or]`. Patterns live per jurisdiction in `pipeline/code_citations.py`, so another state's code is one more entry. A citation clue matches a hit by its normalized form, however the hit hyphenates it.
+
 **Bill numbers:** every state has an HB 4017. When the topic names a US state, bill clues are searched with the state (`"HB 4017" Oregon`), and a hit that's on-target only through a bill number must show the state: in its text, its URL (`oregonlegislature.gov`) or as a state host (`*.or.us`).
 
 **Clue filter:** a name clue is skipped when it's made only of the topic's own words (`Data Brokers` for an Oregon data broker topic, since every significant word starts with a topic word), when it's a generic page verb (`Opt Out`, `Look Up`, `Sign Up`, `Learn More`, `Read More` and similar; `investigate.clue_stop_phrases`), or when fewer than `investigate.min_clue_carriers` (2) usable leads mention it. Names containing legal boilerplate (`AN ACT`, `BE IT ENACTED`, `Enrolled`, `Section`, `Effective Date`, `Relating To` and similar, set in `investigate.clue_boilerplate`) are skipped too, wherever the phrase appears in the name.
