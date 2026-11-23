@@ -72,3 +72,14 @@ def test_403_explains_json_format(searx):
     FakeSearx.json_enabled = False
     with pytest.raises(PermanentSearchError, match="search.formats"):
         client_for(searx).search(Query("q3", "t", "entity", "x"))
+
+
+def test_config_names_engines_and_keeps_json_format(searx):
+    from tests.conftest import ROOT
+    from pipeline.config import load_config
+    cfg = load_config(ROOT / "config" / "queries.yaml")
+    cfg["search"]["searxng"]["endpoint"] = searx
+    client = SearchClient(BACKENDS["searxng"](cfg["search"], cfg), rate_limit_per_sec=0, sleep=lambda s: None)
+    client.search(Query(query_id="q", topic_id="t", angle="entity", text='"Acme Gateway"'))
+    assert SEEN[-1]["engines"] == "google,bing,brave,mojeek,duckduckgo"
+    assert SEEN[-1]["format"] == "json"   # extra_params replaces the defaults; json must stay in it
