@@ -198,6 +198,10 @@ BRAVE_DEFAULTS: dict[str, Any] = {
     "endpoint": "https://api.search.brave.com/res/v1/web/search",
     "query_param": "q",
     "extra_params": {"count": 20},
+    # The "last week" angle: Brave's own freshness filter (pw = past week) instead of after:,
+    # which is stripped from the query text (the cache key still carries the resolved date).
+    "angle_params": {"delta": {"freshness": "pw"}},
+    "strip_patterns": [r"\s*\b(?:after|before):\S+"],
     "headers": {"Accept": "application/json"},
     "api_key_env": "BRAVE_SEARCH_KEY",          # read from the environment, never stored in config
     "api_key_header": "X-Subscription-Token",

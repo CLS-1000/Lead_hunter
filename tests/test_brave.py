@@ -65,3 +65,16 @@ def test_missing_key_fails_before_any_request(brave, monkeypatch):
     with pytest.raises(PermanentSearchError, match="BRAVE_SEARCH_KEY is not set"):
         client_for(brave).search(Q)
     assert BraveStandin.seen == []
+
+
+# --- commit 2: the "last week" angle uses Brave's freshness filter ---------------------------
+
+def test_delta_angle_uses_freshness_not_after(brave):
+    client_for(brave).search(Query(query_id="t:delta:1", topic_id="t", angle="delta",
+                                   text='"Acme Gateway" after:2026-11-14'))
+    assert BraveStandin.seen[-1]["params"] == {"q": '"Acme Gateway"', "count": "20", "freshness": "pw"}
+
+
+def test_other_angles_get_no_freshness(brave):
+    client_for(brave).search(Q)
+    assert "freshness" not in BraveStandin.seen[-1]["params"]
