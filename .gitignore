@@ -13,3 +13,6 @@ deploy/searxng/settings.yml
 
 # recorded search responses (--search-cache)
 cache/
+
+# per-run configs (queries.base.yaml, queries.v2.yaml, ...); config/queries.yaml stays tracked
+config/queries.*.yaml

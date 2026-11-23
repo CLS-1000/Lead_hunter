@@ -24,6 +24,15 @@ uv run run.py --backend searxng --check-search
 uv run run.py --backend searxng --mode investigate --topic "your topic"
 ```
 
+**Search health:** `--check-search [PHRASE]` sends two live queries, bypassing the cache: `"PHRASE"` and `"PHRASE" site:.gov`. It prints a table of the engines you asked SearXNG for, then a verdict:
+
+- **Per engine:** answered, failed (with SearXNG's reason: CAPTCHA, access denied, too many requests) or silent (asked for but never reported, such as an engine that's `inactive` in SearXNG's settings). Plus usable and hostless result counts, and whether it honours quotes (at least half of its results contain the phrase) and `site:` (at least 80% are on `.gov`).
+- **OK** (exit 0): an engine that honours both quotes and `site:` answered.
+- **DEGRADED** (exit 2): only engines that ignore them answered, so quoted and `site:` queries return look-alike noise.
+- **FAIL** (exit 1): the request failed, or nothing usable came back.
+
+**Dropped results:** a result with no URL, or with a URL that has no host (a broken engine's redirect like `http:///go/v1/...`), can't carry provenance, so it's dropped. The run summary, `--check-search` and the ledger's `run_finished` event count the drops per engine, so an engine that breaks shows up instead of failing silently. A lead with an empty domain is refused by the store.
+
 **Search cache (replayable runs):** live search results change from minute to minute, so record them once and replay them:
 
 ```bash
@@ -35,6 +44,7 @@ uv run run.py --backend searxng --mode investigate --topic "your topic" --search
 - **One file per request:** `DIR/<key>.json`, where the key is sha256 of the backend name, the exact query text and all request params. The file holds the request, when it was fetched live (`fetched_at`) and the response body as received. Request headers, which can carry API keys, are never stored.
 - **record** (default): a request already in the cache is served from it, and anything else goes live and is saved.
 - **replay-only:** never goes live. A missing entry stops the run with `search cache miss: ...` and exit code 3. It's never treated as "no results".
+- **Dates in replays:** query text carries the resolved date (`after:2026-11-15`), and the date stays in the key. Each new entry records `run_now`, the recording run's "now". In replay-only mode without `--now`, the replay uses that time when every entry agrees on it, so it sends byte-identical requests. Otherwise it stops with exit 2 and lists the recorded times to pass as `--now`. Entries recorded before `run_now` existed always need `--now`.
 - **Provenance:** every `raw_hit` in the ledger carries `retrieval`, with `{"source": "cache"}` or `{"source": "live"}`, plus the cache key and live `fetched_at` when a cache is in use. A query that only one run sent is a live, `record`-mode entry in that run's ledger.
 
 Out of the box it runs offline against `config/fixtures/sample_results.json`. That file is **synthetic** data: the `CVE-2099-*` and `HB 9999` identifiers and stories are made up.
@@ -95,6 +105,54 @@ There's no config to edit: the topic itself becomes the watchlist entry. A resul
 **Going again:** running the same topic again follows the strongest leads not yet followed, including the previous run's findings. Clues and paths are never searched twice, so each run reaches one ring further out.
 
 **Output:** the brief adds a **Web of Possibilities** section. It's a ring diagram running topic → leads → clues → paths → findings, with a dashed line wherever a search came back to something already on the web. Under it, **The Trail** spells out the same web as an indented list with the full text of every node.
+
+## Comparing code versions
+
+To measure what a code change does to the same topic, run the old code and the new code against **one fresh search cache**. Every query both versions send is then served from identical recorded responses, and only the queries the new code alone sends go live. Run this only once search is healthy.
+
+```bash
+# 0. Search must be healthy: verdict OK, and "hostless" 0 for every engine. The old code below
+#    predates the hostless-URL filter, so hostless results would turn into bad leads there.
+uv run run.py --backend searxng --check-search
+
+# 1. A worktree at the last develop commit before the relevance fixes were merged (9e018a0)
+MAIN=$PWD
+BASE=$(git rev-parse "$(git log --first-parent develop --format=%H \
+        --grep="Merge branch 'fix/relevance-after-first-live-run'" | head -1)^1")
+git worktree add ../lead_hunter_base "$BASE"
+(cd ../lead_hunter_base && uv sync)
+
+# 2. Two configs, both copied from CURRENT develop's config/queries.yaml, so both versions send
+#    identical search params (same engines). Only backend and storage differ. The old code
+#    ignores the newer keys.
+for run in base new; do
+  sed -e "s#data/ledger.jsonl#data_cmp_$run/ledger.jsonl#" -e "s#data/index.sqlite#data_cmp_$run/index.sqlite#" \
+      -e "s#reports_dir: reports#reports_dir: reports_cmp_$run#" -e "s#backend: fixture#backend: searxng#" \
+      config/queries.yaml > config/queries.cmp-$run.yaml
+done
+
+# 3. One "now" for both (dates in query text, such as after:, are part of the cache key),
+#    and a cache directory that doesn't exist yet. Relative paths resolve against this repo,
+#    because the config lives here, even when the old code runs from the worktree.
+NOW=2026-12-01T12:00:00+00:00
+TOPIC="Oregon data broker registry"
+(cd ../lead_hunter_base && uv run run.py --config "$MAIN/config/queries.cmp-base.yaml" \
+    --mode investigate --topic "$TOPIC" --search-cache cache/cmp --now "$NOW")
+uv run run.py --config config/queries.cmp-new.yaml --mode investigate --topic "$TOPIC" \
+    --search-cache cache/cmp --now "$NOW"
+
+# 4. Clean up the worktree when done
+git worktree remove ../lead_hunter_base
+```
+
+Compare the runs by **cache key** (backend, exact query text and params), not by `query_id`: a query ID can stay the same while its text changes. Label every difference as one of:
+- **Same query, same cached results, different judgment:** caused by the code change.
+- **New query only the new code sent:** it went live, so this is new evidence.
+- **Query only the old code sent:** the new code no longer sends it.
+
+Each raw hit's `retrieval.source` in the ledger (`cache` or `live`) shows which queries went live. Run both versions close together. Queries only the new code sends are fetched later, from engines whose answers change by the minute.
+
+The old code doesn't record `run_now` in cache entries, so any later replay of `cache/cmp` needs `--now "$NOW"` explicitly.
 
 ## The brief
 

@@ -20,7 +20,7 @@ from __future__ import annotations
 import copy
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from collectors.search_client import SearchClient
@@ -51,6 +51,12 @@ DEFAULT_PATHS = {
     "corroboration": '"{term}" {topic}',
     "primary_domain": "site:{term} filetype:pdf",
 }
+
+
+def site_key(row: Any) -> str:
+    """The site a lead counts against for one-per-site picks. A lead with no domain is
+    its own site, so empty domains can never be grouped (the store refuses them anyway)."""
+    return row["domain"] or f"(no domain:{row['lead_id']})"
 
 
 def _fold(phrase: str) -> str:
@@ -190,7 +196,10 @@ class Investigation:
         st.paths = [{"query_id": q.query_id, "term": q.term, "path": q.angle.removeprefix("path_"),
                      "text": q.text} for q in path_qs]
 
-        self.store.append("run_finished", {"finished_at": r.now_iso, "stats": st.as_dict()}, rid)
+        # finished_at is the wall clock: "now" may be pinned (--now, replays) for scoring only
+        finished = datetime.now(UTC).replace(microsecond=0).isoformat()
+        self.store.append("run_finished", {"finished_at": finished, "stats": st.as_dict(),
+                                           "search": {"dropped": r.client.stats.get("dropped", {})}}, rid)
         return st
 
     def _issue(self, queries: list[Query]) -> None:
@@ -219,9 +228,9 @@ class Investigation:
         for row in rows:  # at most one lead per site, so one site can't fill the round
             if len(picked) >= self.pick_leads_n:
                 break
-            if row["domain"] in sites:
+            if site_key(row) in sites:
                 continue
-            sites.add(row["domain"])
+            sites.add(site_key(row))
             rank = len(picked) + 1
             reason = (f"#{rank} of {len(rows)} usable leads not yet followed (one per site): {row['tier']}, "
                       f"score {row['score']:.1f}" + (f", found at hop {row['hop']}" if row["hop"] else ""))
@@ -319,10 +328,10 @@ class Investigation:
             if len(picked) >= self.pick_clues_n:
                 break
             # one lead per site: a clue stands on its best finding from a site no earlier pick used
-            best = next((r for r in ranked if r["domain"] not in sites), None)
+            best = next((r for r in ranked if site_key(r) not in sites), None)
             if best is None:
                 continue  # everything it found is on sites already picked; not followed
-            sites.add(best["domain"])
+            sites.add(site_key(best))
             rank = len(picked) + 1
             reason = (f"#{rank} of {len(scored)} clues with usable evidence (of {len(clue_qs)} searched): "
                       f"{n_new} new finding(s), best {best['tier']} at score {best['score']:.1f} "

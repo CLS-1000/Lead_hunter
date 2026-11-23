@@ -20,6 +20,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -228,7 +229,8 @@ class SearchClient:
         self.max_results = max_results
         self.sleep = sleep
         self.rng = rng or random.Random(0)  # seeded: jitter is reproducible
-        self.stats = {"calls": 0, "retries": 0, "failures": 0}
+        self.stats: dict[str, Any] = {"calls": 0, "retries": 0, "failures": 0,
+                                      "dropped": {}}  # {"no_url"|"no_host": {engine: n}}, see normalize_results
 
     @classmethod
     def from_config(cls, cfg: dict[str, Any], **overrides: Any) -> "SearchClient":
@@ -247,7 +249,8 @@ class SearchClient:
         cache_cfg = s.get("cache") or {}
         if cache_cfg.get("dir"):
             from pipeline.config import resolve_path
-            kwargs["cache"] = SearchCache(resolve_path(cfg, str(cache_cfg["dir"])), cache_cfg.get("mode", "record"))
+            kwargs["cache"] = SearchCache(resolve_path(cfg, str(cache_cfg["dir"])), cache_cfg.get("mode", "record"),
+                                          cache_cfg.get("run_now"))
         return cls(backend, **(kwargs | overrides))
 
     def backoff_delay(self, attempt: int) -> float:
@@ -260,7 +263,7 @@ class SearchClient:
         ({"source": "live"} or {"source": "cache", ...}), recorded on every raw hit."""
         if self.cache is None:
             raw_results = self._with_retries(lambda: self.backend.search(query))
-            return normalize_results(raw_results, self.max_results, {"source": "live"})
+            return normalize_results(raw_results, self.max_results, {"source": "live"}, self.stats["dropped"])
 
         b = self.backend
         request = b.request_for(query)
@@ -268,7 +271,8 @@ class SearchClient:
         entry = self.cache.get(key)
         if entry is not None:
             return normalize_results(b.results_from(entry["response"]), self.max_results,
-                                     {"source": "cache", "cache_key": key, "fetched_at": entry["fetched_at"]})
+                                     {"source": "cache", "cache_key": key, "fetched_at": entry["fetched_at"]},
+                                     self.stats["dropped"])
         if self.cache.mode == "replay-only":
             raise SearchCacheMiss(f"replay-only: no cached response for {query.query_id} "
                                   f"[{b.name}] {query.text!r} (key {key}) in {self.cache.dir}")
@@ -277,7 +281,8 @@ class SearchClient:
         fetched_at = datetime.now(UTC).replace(microsecond=0).isoformat()
         self.cache.put(key, backend=b.name, query_text=query.text, request=request, fetched_at=fetched_at,
                        response=body)
-        return normalize_results(results, self.max_results, {"source": "live", "cache_key": key, "fetched_at": fetched_at})
+        return normalize_results(results, self.max_results, {"source": "live", "cache_key": key, "fetched_at": fetched_at},
+                                 self.stats["dropped"])
 
     def _with_retries(self, call: Callable[[], Any]) -> Any:
         attempt = 0
@@ -295,13 +300,27 @@ class SearchClient:
                 attempt += 1
 
 
+def result_engine(r: dict[str, Any]) -> str:
+    """Which upstream engine produced a result (SearXNG's `engine`), or 'unknown'."""
+    raw = r.get("_raw") if isinstance(r.get("_raw"), dict) else r
+    return str(raw.get("engine") or r.get("engine") or "unknown")
+
+
 def normalize_results(raw_results: list[dict[str, Any]], limit: int,
-                      retrieval: dict[str, Any] | None = None) -> list[NormalizedResult]:
+                      retrieval: dict[str, Any] | None = None,
+                      dropped: dict[str, dict[str, int]] | None = None) -> list[NormalizedResult]:
+    """Map raw results to NormalizedResult. A hit with no URL, or a URL with no host
+    (a broken engine's redirect like http:///go/v1/...), can't carry provenance: it's
+    skipped, never guessed, and counted per engine in `dropped` {"no_url"|"no_host": {engine: n}}."""
     out: list[NormalizedResult] = []
     for rank, r in enumerate(raw_results[:limit], start=1):
         url = str(r.get("url") or r.get("link") or "").strip()
-        if not url:
-            continue  # a hit with no locator can't carry provenance; skip, don't guess
+        reason = "no_url" if not url else ("no_host" if not urlsplit(url).hostname else None)
+        if reason:
+            if dropped is not None:
+                per = dropped.setdefault(reason, {})
+                per[result_engine(r)] = per.get(result_engine(r), 0) + 1
+            continue
         out.append(
             NormalizedResult(
                 url=url,

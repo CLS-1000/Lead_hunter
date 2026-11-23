@@ -14,7 +14,7 @@ import logging
 import sys
 from datetime import UTC, datetime
 
-from collectors.search_cache import SearchCacheMiss
+from collectors.search_cache import AmbiguousReplayTime, SearchCacheMiss, replay_now
 from collectors.search_client import SearchClient
 from pipeline.config import build_watchlist_queries, load_config, resolve_path
 from pipeline.investigate import Investigation, topic_from_text
@@ -75,9 +75,21 @@ def main(argv: list[str] | None = None) -> int:
 def _main(args: argparse.Namespace, cfg: dict) -> int:
     if args.check_search:
         return check_search(cfg, args.check_search)
+    cache_cfg = cfg.get("search", {}).get("cache") or {}
+    if not args.now and cache_cfg.get("mode") == "replay-only":
+        # The query text carries dates (after:YYYY-MM-DD) and recency uses "now": a replay at
+        # today's date would send different requests than the run it replays.
+        try:
+            args.now = replay_now(resolve_path(cfg, str(cache_cfg["dir"])))
+        except AmbiguousReplayTime as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(f"replay-only: --now defaults to the recorded run time {args.now}")
     now = datetime.fromisoformat(args.now) if args.now else datetime.now(UTC)
     if now.tzinfo is None:
         now = now.replace(tzinfo=UTC)
+    if cache_cfg:
+        cache_cfg["run_now"] = now.replace(microsecond=0).isoformat()
     st = cfg.get("storage", {})
     store = Store(resolve_path(cfg, st.get("jsonl_path", "data/ledger.jsonl")),
                   resolve_path(cfg, st.get("sqlite_path", "data/index.sqlite")), dry_run=args.dry_run)
@@ -108,6 +120,7 @@ def _main(args: argparse.Namespace, cfg: dict) -> int:
                                 pick_clues=args.pick_clues)
             ist = inv.run()
             print(f"{ist.run_id} [investigate] {ist.inv_id} " + json.dumps(ist.as_dict()))
+            print_dropped(inv.runner.client)
             if inv.runner.client.cache is not None:
                 print(f"  search cache {inv.runner.client.cache.dir}: " + json.dumps(inv.runner.client.cache.stats))
             for p in ist.picked_leads:
@@ -121,6 +134,7 @@ def _main(args: argparse.Namespace, cfg: dict) -> int:
         stats = runner.run(args.mode, top_pivots=args.top_pivots) if args.mode != "investigate" else None
         if args.mode not in ("report-only", "investigate"):
             print(f"{runner.run_id} [{args.mode}] " + json.dumps(stats.as_dict()))
+            print_dropped(runner.client)
             for pv in stats.pivots:
                 print(f"  pivot {pv['term']!r} <- {pv['parent_lead_id']} ({pv['query_id']})")
 
@@ -141,25 +155,57 @@ def _main(args: argparse.Namespace, cfg: dict) -> int:
     return 0
 
 
-def check_search(cfg: dict, text: str) -> int:
-    from collectors.search_client import PermanentSearchError, TransientSearchError
+def print_dropped(client: SearchClient) -> None:
+    """Results dropped because they can't carry provenance, per engine. A broken engine shows here."""
+    labels = {"no_host": "no host in URL", "no_url": "no URL"}
+    for reason, per in sorted(client.stats.get("dropped", {}).items()):
+        detail = ", ".join(f"{eng} {n}" for eng, n in sorted(per.items(), key=lambda kv: (-kv[1], kv[0])))
+        print(f"  search dropped {sum(per.values())} result(s), {labels.get(reason, reason)}: {detail}")
+
+
+def check_search(cfg: dict, text: str, site_suffix: str = ".gov") -> int:
+    """Live health check, never through the search cache: the phrase in quotes, then the phrase
+    + site:<suffix>. Prints per-engine health and OK / DEGRADED / FAIL (exit 0 / 2 / 1)."""
+    import collectors.engine_health as eh
+    from collectors.search_client import PermanentSearchError, TransientSearchError, normalize_results
     from pipeline.models import Query
 
     name = cfg.get("search", {}).get("backend", "fixture")
-    client = SearchClient.from_config(cfg, max_retries=1)
+    live_cfg = {**cfg, "search": {k: v for k, v in cfg.get("search", {}).items() if k != "cache"}}
+    client = SearchClient.from_config(live_cfg, max_retries=1)
+    b = client.backend
+    plain_q = Query(query_id="check", topic_id="check", angle="entity", text=f'"{text}"')
+    op_q = Query(query_id="check_site", topic_id="check", angle="entity", text=f'"{text}" site:{site_suffix}')
+    bodies, results, requested = [], [], []
     try:
-        results = client.search(Query(query_id="check", topic_id="check", angle="entity", text=f'"{text}"'))
+        for q in (plain_q, op_q):
+            if all(hasattr(b, m) for m in ("request_for", "execute", "results_from")):
+                req = b.request_for(q)
+                requested = [e for e in str(req["params"].get("engines", "")).split(",") if e]
+                body = client._with_retries(lambda req=req: b.execute(req))
+                bodies.append(body if isinstance(body, dict) else {"results": body})
+                results.append(normalize_results(b.results_from(body), client.max_results, {"source": "live"},
+                                                 client.stats["dropped"]))
+            else:  # a custom backend without the request/response split: no per-engine detail
+                results.append(client.search(q))
+                bodies.append({"results": []})
     except (PermanentSearchError, TransientSearchError) as exc:
-        print(f"[{name}] FAILED: {exc}")
+        print(f"[{name}] FAIL: {exc}")
         if "refused" in str(exc).lower():
             print("  Nothing is listening there. For SearXNG: cd deploy/searxng && docker compose up -d")
         return 1
-    print(f"[{name}] {'OK' if results else 'EMPTY'}: {len(results)} result(s) for \"{text}\"")
-    for r in results[:5]:
+
+    print(f"[{name}] {len(results[0])} usable result(s) for {plain_q.text}, "
+          f"{len(results[1])} for {op_q.text}")
+    for r in results[0][:5]:
         print(f"  {r.rank:>2}. {r.title[:80]}\n      {r.url}  ({r.published_at or 'no date'})")
-    if not results:
-        print("  Backend answered but returned nothing. For SearXNG, check its engines are enabled and not rate-limited.")
-    return 0 if results else 1
+    print_dropped(client)
+    health = eh.engine_health(requested, text, site_suffix, bodies[0], bodies[1])
+    print("\nengine health:")
+    print(eh.format_health(health))
+    status, why = eh.verdict(health)
+    print(f"\n{status}: {why}")
+    return {"OK": 0, "DEGRADED": 2}.get(status, 1)
 
 
 if __name__ == "__main__":

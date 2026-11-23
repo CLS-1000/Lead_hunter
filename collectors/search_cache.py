@@ -30,16 +30,49 @@ CACHE_VERSION = 1
 MODES = ("record", "replay-only")
 
 
+def recorded_run_times(directory: str | Path) -> tuple[list[str], list[str]]:
+    """(distinct run_now values in the cache, fetched_at of entries recorded without one)."""
+    nows: set[str] = set()
+    legacy: list[str] = []
+    for p in sorted(Path(directory).glob("*.json")):
+        e = json.loads(p.read_text(encoding="utf-8"))
+        if e.get("run_now"):
+            nows.add(e["run_now"])
+        else:
+            legacy.append(e.get("fetched_at") or "?")
+    return sorted(nows), sorted(legacy)
+
+
+def replay_now(directory: str | Path) -> str:
+    """The `now` a replay-only run must use so it sends byte-identical requests (query text
+    carries dates such as after:YYYY-MM-DD). Only when the cache holds exactly one recording
+    run's time; otherwise raises AmbiguousReplayTime saying what to pass as --now."""
+    nows, legacy = recorded_run_times(directory)
+    if len(nows) == 1 and not legacy:
+        return nows[0]
+    parts = []
+    if nows:
+        parts.append("recorded run times: " + ", ".join(nows))
+    if legacy:
+        parts.append(f"{len(legacy)} entries without a recorded run time (fetched {legacy[0]} .. {legacy[-1]})")
+    raise AmbiguousReplayTime(f"replay-only needs the recording run's time; pass --now. {'; '.join(parts) or 'cache is empty'}")
+
+
+class AmbiguousReplayTime(Exception):
+    """replay-only without --now, and the cache doesn't pin down a single recording run."""
+
+
 class SearchCacheMiss(Exception):
     """replay-only mode: the request isn't in the cache. Not retryable, not skippable."""
 
 
 class SearchCache:
-    def __init__(self, directory: str | Path, mode: str = "record"):
+    def __init__(self, directory: str | Path, mode: str = "record", run_now: str | None = None):
         if mode not in MODES:
             raise ValueError(f"search cache mode must be one of {MODES}, not {mode!r}")
         self.dir = Path(directory)
         self.mode = mode
+        self.run_now = run_now  # the recording run's "now", stored on every new entry
         self.stats = {"hits": 0, "misses": 0, "saved": 0}
         if mode == "replay-only" and not self.dir.is_dir():
             raise SearchCacheMiss(f"replay-only: cache directory {self.dir} does not exist")
@@ -65,7 +98,7 @@ class SearchCache:
     def put(self, key: str, *, backend: str, query_text: str, request: dict[str, Any], fetched_at: str,
             response: Any) -> dict[str, Any]:
         entry = {"cache_version": CACHE_VERSION, "key": key, "backend": backend, "query_text": query_text,
-                 "request": request, "fetched_at": fetched_at, "response": response}
+                 "request": request, "fetched_at": fetched_at, "run_now": self.run_now, "response": response}
         self.dir.mkdir(parents=True, exist_ok=True)
         tmp = self.path(key).with_suffix(".json.tmp")
         tmp.write_text(json.dumps(entry, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
