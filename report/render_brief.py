@@ -23,7 +23,7 @@ from pipeline.bills import compatible, parse_bill
 from pipeline.canonical import short_id
 from pipeline.models import TIER_1, TIER_2, TIER_3, TIERS
 from pipeline.store import Store
-from report.display import display_title, fix_glyphs, is_generic_term, time_limited
+from report.display import display_title, fix_glyphs, is_generic_term, norm_title, only_topic_words, time_limited
 from report.web import build_web, render_svg, trail_lines, web_summary
 
 __all__ = ["build_brief", "build_web", "collect", "render_html", "render_markdown", "write_report"]
@@ -112,7 +112,7 @@ def _merge_bill_forms(weight: Counter[str], carriers: dict[str, list[dict[str, A
         carriers[top] += [c for c in carriers.pop(t) if c["lead_id"] not in seen and not seen.add(c["lead_id"])]
 
 
-def top_pivots(data: dict[str, Any], n: int = 8) -> list[dict[str, Any]]:
+def top_pivots(data: dict[str, Any], n: int = 8, skip=None) -> list[dict[str, Any]]:
     """Terms carried by tier 1/2 leads, weighted by the scores of the leads carrying them."""
     weight: Counter[str] = Counter()
     carriers: dict[str, list[dict[str, Any]]] = {}
@@ -126,7 +126,7 @@ def top_pivots(data: dict[str, Any], n: int = 8) -> list[dict[str, Any]]:
                 kind.setdefault(term, k)
     _merge_bill_forms(weight, carriers, kind)
     ranked = [kv for kv in sorted(weight.items(), key=lambda kv: (-kv[1], kv[0]))
-              if not (kind[kv[0]] == "entity" and is_generic_term(kv[0]))][:n]
+              if not (kind[kv[0]] == "entity" and (is_generic_term(kv[0]) or (skip and skip(kv[0], carriers[kv[0]]))))][:n]
     return [{"term": t, "weight": round(w, 1), "kind": kind[t], "carriers": carriers[t],
              "pivoted": t.casefold() in data["issued_pivots"]} for t, w in ranked]
 
@@ -191,10 +191,24 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
         bottom.append("Machine summary (post-scoring, not verified): " + summarizer.summarize(TIER_1, t1 + t2))
 
     # 2. Status table.
-    status = [{"topic": topic_text(ld["topic_id"]), "lead": headline(ld), "tier": ld["tier"],
+    status_all = [{"topic": topic_text(ld["topic_id"]), "lead": headline(ld), "domain": ld["domain"], "tier": ld["tier"],
                "score": f"{ld['score']:.1f}", "verification": verification_level(ld), "date": _date(ld["published_at"])}
               for t in (TIER_1, TIER_2) for ld in data["tiers"][t]]
 
+    # Same page title on the same site (case and punctuation aside): one row, the best-scored one.
+    status: list[dict[str, Any]] = []
+    by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in status_all:
+        key = (r["domain"], norm_title(r["lead"]))
+        if key in by_key:
+            by_key[key]["pages"] += 1
+            continue
+        by_key[key] = r | {"pages": 1}
+        status.append(by_key[key])
+    for r in status:  # rows come verified first, then by score: the first of each title is its best
+        n = r.pop("pages")
+        if n > 1:
+            r["lead"] += f" ({n} pages)"
     # 3. Signals.
     signals = []
     signal_rows = [{"headline": headline(ld), "domain": ld["domain"], "score": f"{ld['score']:.1f}",
@@ -232,7 +246,11 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
 
     # 5. Leads as paste-ready research prompts.
     leads = []
-    for p in top_pivots(data):  # generic names ('Business Services') are already left out
+    def topic_words_only(term: str, carriers: list[dict[str, Any]]) -> bool:
+        return only_topic_words(term, topic_text(carriers[0]["topic_id"]))
+
+    # generic names ('Business Services') and the topic's own words ('Data Broker') are left out
+    for p in top_pivots(data, skip=topic_words_only):
         carriers = sorted(p["carriers"], key=lambda x: -x["score"])
         topic = topic_text(carriers[0]["topic_id"])
         scope = (f"Scope: reporting dated on or after {_date(min(c['first_seen_at'] for c in carriers))}. "
@@ -244,11 +262,15 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
                    else "a primary record (the official docket, bill page or filing) naming it"
                    if p["kind"] == "identifier"
                    else "a primary source that names it in connection with this topic")
+        bill = parse_bill(p["term"]) if p["kind"] == "identifier" else None
+        unknown_state = bool(bill and bill[0] is None)
+        state_note = (f"State unknown: first confirm which state's {p['term']} this is. "
+                      if unknown_state else "")
         leads.append({
-            "term": p["term"],
+            "term": p["term"] + (" (state unknown)" if unknown_state else ""),
             "status": "already pivoted" if p["pivoted"] else "not yet pivoted",
             "prompt": (
-                f"Research \"{p['term']}\" in connection with \"{topic}\". {scope}"
+                f"Research \"{p['term']}\" in connection with \"{topic}\". {state_note}{scope}"
                 f"It currently appears in {len(carriers)} scored lead(s) on {', '.join(seen_on)}; the strongest is "
                 f"\"{headline(best)}\" ({best['url']}). Check: the primary source for this term, any filings or "
                 f"advisories that name it, and coverage from outlets not listed here. Confirmed if {confirm} is found "

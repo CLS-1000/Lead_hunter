@@ -31,7 +31,7 @@ def test_two_sessions_keep_their_leads_and_the_bare_form_is_not_guessed():
 def test_bare_bill_with_two_possible_states_stays_separate():
     lds = [_ld("a", "Oregon", identifiers=["OR HB 2052"]), _ld("b", "Washington", identifiers=["WA HB 2052"]),
            _ld("c", "Somewhere", identifiers=["HB 2052"])]
-    assert sorted(t for t in _terms(lds) if "2052" in t) == ["HB 2052", "OR HB 2052", "WA HB 2052"]
+    assert sorted(t for t in _terms(lds) if "2052" in t) == ["HB 2052 (state unknown)", "OR HB 2052", "WA HB 2052"]
 
 
 def test_corroboration_path_carries_the_bill_state_when_the_topic_names_none(cfg, store, client):

@@ -23,6 +23,19 @@ def _alnum(s: str) -> str:
     return re.sub(r"[^0-9a-z]", "", s.casefold())
 
 
+# Site boilerplate: never a headline ('COPYRIGHT NOTICE' heading an NHTSA bulletin).
+BOILERPLATE_TITLES = frozenset({
+    "copyright notice", "copyright", "privacy policy", "privacy notice", "terms of use", "terms of service",
+    "terms and conditions", "cookie policy", "page not found", "404 page not found", "404 not found", "not found",
+    "404", "access denied", "error", "home", "home page", "untitled", "untitled document",
+})
+
+
+def norm_title(s: str | None) -> str:
+    """'82nd OREGON ... Bill 2052 ' -> '82nd oregon ... bill 2052': case and punctuation folded."""
+    return " ".join(re.findall(r"[0-9a-z]+", (s or "").casefold()))
+
+
 _PAGINATION_RE = re.compile(r"^(?:page\s*)?\d+(?:\s*(?:of|/)\s*\d+)?$", re.IGNORECASE)
 
 
@@ -32,7 +45,7 @@ def is_junk_title(title: str | None, domain: str) -> bool:
     t = (title or "").strip()
     if not t or not re.search(r"[A-Za-z]", t) or _PAGINATION_RE.match(t):
         return True
-    if re.fullmatch(r"[\d\s.,·|/-]+", t):
+    if re.fullmatch(r"[\d\s.,·|/-]+", t) or norm_title(t) in BOILERPLATE_TITLES:
         return True
     a = _alnum(t)
     labels = [x for x in (domain or "").casefold().split(".") if x not in ("www", "gov", "com", "org", "net", "us")]
@@ -59,6 +72,9 @@ def display_title(title: str | None, url: str, snippet: str | None, domain: str)
             and len(re.findall(r"[A-Za-z]{2,}", first)) >= 4):
         return first
     path = unquote(urlsplit(url or "").path).strip("/")
+    if len(path) > 60:  # too long to read as a headline: its last meaningful segment
+        segs = [s for s in path.split("/") if len(re.findall(r"[A-Za-z]", s)) >= 3]
+        path = segs[-1] if segs else path
     return path or url
 
 
@@ -89,6 +105,17 @@ _TIME_RE = re.compile(
     r"\b(?:last|past|this|next|recent|latest)\s+(?:\d+\s+)?(?:day|week|month|quarter|year|session)s?\b|"
     r"\b(?:today|yesterday|this week|this month|this year)\b|\b(?:" + "|".join(_MONTHS) + r")\b",
     re.IGNORECASE)
+
+
+_SMALL = frozenset("a an and the of on in for to at by with from or is are".split())
+
+
+def only_topic_words(name: str, topic: str) -> bool:
+    """'Data Broker' / 'Data Brokers Registry' for 'Oregon data broker registry': every significant
+    word of the name starts with a topic word, so it only repeats the topic."""
+    topic_words = [w for w in re.findall(r"[a-z0-9]+", (topic or "").casefold()) if w not in _SMALL]
+    words = [w for w in re.findall(r"[a-z0-9]+", name.casefold()) if w not in _SMALL]
+    return bool(words and topic_words) and all(any(w.startswith(t) for t in topic_words) for w in words)
 
 
 def time_limited(topic: str) -> bool:
