@@ -278,6 +278,9 @@ body { margin: 0; font-family: "Libre Caslon Text", "Old Standard TT", Georgia, 
        font-size: 10.5pt; line-height: 1.42; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 .sheet { max-width: 8.5in; margin: 0 auto; padding: 0.4in 0.45in; }
 .masthead { text-align: center; padding-bottom: 6pt; border-bottom: 3px double #1C1A17; margin-bottom: 10pt; }
+.masthead .brand { display: flex; align-items: center; justify-content: center; gap: 12pt; }
+.masthead .brand svg { flex: none; width: 48px; height: 48px; }
+.masthead .names { text-align: center; }
 .masthead .org { font-size: 26pt; letter-spacing: 0.16em; font-weight: 700; margin: 0; }
 .masthead .pub { font-size: 13pt; letter-spacing: 0.32em; margin: 2pt 0 4pt; }
 .masthead .line { font-size: 9pt; letter-spacing: 0.06em; font-variant: small-caps; }
@@ -321,6 +324,24 @@ footer { margin-top: 12pt; font-size: 8pt; text-align: center; border-top: 1px s
 @media screen and (max-width: 560px) { .cols { column-count: 1; text-align: left; } }
 @media print { .sheet { padding: 0; max-width: none; } }
 """
+
+
+# Masthead mark: a static globe in ink (the brief has no accent colour). Circle r=72, two
+# latitude lines and the equator, meridian ellipses rx 24 and 50, a centre meridian, and an
+# orbit tilted -20 degrees with its satellite dot fixed on it. No script, no animation, and no
+# external references (inline SVG in HTML needs no xmlns URL).
+INK = "#1C1A17"
+GLOBE_SVG = (
+    '<svg viewBox="-96 -96 192 192" width="48" height="48" role="img" aria-label="Globe">'
+    f'<g fill="none" stroke="{INK}" stroke-width="3">'
+    '<line x1="-72" y1="0" x2="72" y2="0"/>'
+    '<line x1="-62.35" y1="-36" x2="62.35" y2="-36"/><line x1="-62.35" y1="36" x2="62.35" y2="36"/>'
+    '<ellipse cx="0" cy="0" rx="24" ry="72"/><ellipse cx="0" cy="0" rx="50" ry="72"/>'
+    '<line x1="0" y1="-72" x2="0" y2="72"/>'
+    '<circle cx="0" cy="0" r="72" stroke-width="5"/></g>'
+    f'<g transform="rotate(-20)"><ellipse cx="0" cy="0" rx="90" ry="26" fill="none" stroke="{INK}" '
+    f'stroke-width="3.5"/><circle cx="57.85" cy="-19.92" r="7" fill="{INK}"/></g></svg>'
+)
 
 
 def _e(s: Any) -> str:
@@ -382,7 +403,8 @@ def render_html(brief: dict[str, Any]) -> str:
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>World State Brief · {_e(brief['brief_id'])}</title><style>{CSS}</style></head>
 <body><div class="sheet">
-<header class="masthead"><p class="org">NOTITIA CIVICA NEWSROOM</p><p class="pub">WORLD STATE BRIEF</p>
+<header class="masthead"><div class="brand">{GLOBE_SVG}<div class="names"><p class="org">NOTITIA CIVICA NEWSROOM</p>
+<p class="pub">WORLD STATE BRIEF</p></div></div>
 <p class="line">{_e(brief['edition'])} · As of {_e(brief['as_of'])} · Brief ID {_e(brief['brief_id'])}</p></header>
 <p class="edition-title">{_e(brief['title'])}</p>
 {''.join(parts)}

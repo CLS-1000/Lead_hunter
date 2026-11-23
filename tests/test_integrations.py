@@ -153,6 +153,36 @@ def test_brief_masthead_and_sections(brief):
     assert "#F7F4EC" in page and "column-count: 3" in page and "break-inside: avoid" in page
 
 
+def _masthead(page):
+    return page[page.index('<header class="masthead"'):page.index("</header>") + len("</header>")]
+
+
+def test_masthead_has_one_static_inline_globe(brief):
+    import re
+    head = _masthead(render_html(brief))
+    assert head.count("<svg") == 1 and head.count("</svg>") == 1
+    svg = head[head.index("<svg"):head.index("</svg>")]
+    assert head.index("<svg") < head.index("NOTITIA CIVICA NEWSROOM")      # left of the name block
+    assert 'height="48"' in svg
+    for banned in ("<script", "<animate", "<set ", "animation", "@keyframes", "transition", "on"):
+        if banned == "on":
+            assert not re.search(r"\son[a-z]+\s*=", svg)                 # no event handlers either
+        else:
+            assert banned not in svg.casefold()
+    # no external references: no URLs, no href/xlink, no <use>, no <image>, no imported CSS or fonts
+    assert not re.search(r"https?:|//|href|<use|<image|@import|url\(|<link|<style", svg, re.IGNORECASE)
+    # the geometry asked for: globe r=72, meridian ellipses rx 24 and 50, orbit rotated -20
+    assert 'r="72"' in svg and 'rx="24"' in svg and 'rx="50"' in svg and "rotate(-20" in svg
+
+
+def test_globe_is_page_one_only_and_markdown_is_unchanged(brief):
+    page, md = render_html(brief), render_markdown(brief)
+    assert page.count("<svg") == 1 + (1 if brief.get("web") else 0)   # not repeated in running heads
+    for head in page.split('class="runhead"')[1:]:
+        assert "<svg" not in head[:head.index("</div>")]
+    assert "<svg" not in md and "globe" not in md.casefold()
+
+
 def test_brief_text_identical_in_markdown_and_html(brief):
     """Layout never cuts or rewords: every signal, lead prompt and source line appears verbatim in both."""
     import html as h

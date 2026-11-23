@@ -189,7 +189,7 @@ The old code doesn't record `run_now` in cache entries, so any later replay of `
 ## The brief
 
 Every run writes `reports/<Brief ID>.html` and `.md` in the Notitia Civica World State Brief format:
-- **Layout:** full masthead on page 1, then a running head with the section name on every later page. Pearl paper, three ruled columns, and no paragraph, row, signal or lead split across columns or pages.
+- **Layout:** full masthead on page 1, with a static ink globe mark (inline SVG, no script or external files) left of the name in the HTML only. Then a running head with the section name on every later page. Pearl paper, three ruled columns, and no paragraph, row, signal or lead split across columns or pages.
 - **Sections:** Bottom Line, Status, Signals, Discarded, Leads and Sources.
 - **Signal entries:** each one gives what happened, the evidence and its provenance, the verification level, and any counter-evidence.
 - **Leads:** written as paste-ready research prompts with a scope, what to check, and what would confirm or rule each one out.
