@@ -91,7 +91,8 @@ def test_cli_replay_only_miss_exits_nonzero(cfg, tmp_path, capsys):
         "config/fixtures/sample_results.json", str(ROOT / "config/fixtures/sample_results.json")))
     (tmp_path / "cache").mkdir()
     rc = run.main(["--config", str(conf), "--mode", "investigate", "--topic", "Acme Gateway", "--no-report",
-                   "--search-cache", str(tmp_path / "cache"), "--search-cache-mode", "replay-only"])
+                   "--search-cache", str(tmp_path / "cache"), "--search-cache-mode", "replay-only",
+                   "--now", "2026-11-21T12:00:00+00:00"])
     assert rc == 3 and "search cache miss" in capsys.readouterr().err
 
 
@@ -127,3 +128,69 @@ def test_ledger_records_cache_or_live_and_replay_matches_record(cfg, tmp_path):
     assert {s for s, _ in second} == {"cache"}
     assert [h for _, h in first] == [h for _, h in second]   # same evidence, same order
     assert tiers_a == tiers_b                                # same evidence -> same judgment
+
+
+# --- replay-only and --now: a replay must send byte-identical requests --------------------
+
+T0 = "2026-11-21T12:00:00+00:00"
+
+
+def cli_config(tmp_path, run_dir="rec"):
+    """A config whose data/ and reports/ live under tmp_path/run_dir (its own run folder)."""
+    conf = tmp_path / run_dir / "config" / "q.yaml"
+    conf.parent.mkdir(parents=True, exist_ok=True)
+    conf.write_text((ROOT / "config" / "queries.yaml").read_text().replace(
+        "config/fixtures/sample_results.json", str(ROOT / "config/fixtures/sample_results.json")))
+    return conf
+
+
+def investigate(conf, cache, *extra):
+    import run
+    return run.main(["--config", str(conf), "--mode", "investigate", "--topic", "Acme Gateway", "--no-report",
+                     "--search-cache", str(cache), *extra])
+
+
+def test_record_stores_the_run_time(tmp_path):
+    cache = SearchCache(tmp_path / "c", run_now=T0)
+    fixture_client(cache).search(Q)
+    entry = json.loads(next((tmp_path / "c").glob("*.json")).read_text())
+    assert entry["run_now"] == T0
+
+
+def test_replay_only_defaults_now_to_the_recorded_run(tmp_path, capsys):
+    assert investigate(cli_config(tmp_path, "rec"), tmp_path / "cache", "--now", T0) == 0
+    capsys.readouterr()
+    # Replay into a fresh run folder with no --now (wall clock is days later): the delta angle's
+    # after: date must not move, or its cache key would miss (exit 3). Defaulting to the recorded
+    # run time keeps every request identical, so the replay reproduces the recording.
+    assert investigate(cli_config(tmp_path, "rep"), tmp_path / "cache", "--search-cache-mode", "replay-only") == 0
+    assert f"--now defaults to the recorded run time {T0}" in capsys.readouterr().out
+
+    def load(run_dir):
+        return [json.loads(line) for line in (tmp_path / run_dir / "data" / "ledger.jsonl").read_text().splitlines()]
+    rec, rep_ = load("rec"), load("rep")
+    assert [e["payload"]["started_at"] for e in rep_ if e["event_type"] == "run_started"] == [T0]
+    hits = lambda ev: [e["payload"]["record"] for e in ev if e["event_type"] == "raw_hit"]  # noqa: E731
+    assert {r["retrieval"]["source"] for r in hits(rep_)} == {"cache"}
+    assert [r["raw_hash"] for r in hits(rep_)] == [r["raw_hash"] for r in hits(rec)]
+
+
+def test_replay_only_refuses_when_the_run_time_is_ambiguous(tmp_path, capsys):
+    assert investigate(cli_config(tmp_path, "a"), tmp_path / "cache", "--now", T0) == 0
+    # a second recording run on a later day adds entries (its delta query has a new date)
+    assert investigate(cli_config(tmp_path, "b"), tmp_path / "cache", "--now", "2026-11-25T08:00:00+00:00") == 0
+    capsys.readouterr()
+    assert investigate(cli_config(tmp_path, "c"), tmp_path / "cache", "--search-cache-mode", "replay-only") == 2
+    err = capsys.readouterr().err
+    assert "pass --now" in err and T0 in err and "2026-11-25T08:00:00+00:00" in err
+
+
+def test_replay_only_refuses_entries_without_a_recorded_run_time(tmp_path, capsys):
+    assert investigate(cli_config(tmp_path, "a"), tmp_path / "cache", "--now", T0) == 0
+    for f in (tmp_path / "cache").glob("*.json"):  # simulate entries recorded before run_now existed
+        e = json.loads(f.read_text())
+        e.pop("run_now")
+        f.write_text(json.dumps(e))
+    capsys.readouterr()
+    assert investigate(cli_config(tmp_path, "b"), tmp_path / "cache", "--search-cache-mode", "replay-only") == 2
+    assert "without a recorded run time" in capsys.readouterr().err

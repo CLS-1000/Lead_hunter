@@ -249,7 +249,8 @@ class SearchClient:
         cache_cfg = s.get("cache") or {}
         if cache_cfg.get("dir"):
             from pipeline.config import resolve_path
-            kwargs["cache"] = SearchCache(resolve_path(cfg, str(cache_cfg["dir"])), cache_cfg.get("mode", "record"))
+            kwargs["cache"] = SearchCache(resolve_path(cfg, str(cache_cfg["dir"])), cache_cfg.get("mode", "record"),
+                                          cache_cfg.get("run_now"))
         return cls(backend, **(kwargs | overrides))
 
     def backoff_delay(self, attempt: int) -> float:

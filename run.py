@@ -14,7 +14,7 @@ import logging
 import sys
 from datetime import UTC, datetime
 
-from collectors.search_cache import SearchCacheMiss
+from collectors.search_cache import AmbiguousReplayTime, SearchCacheMiss, replay_now
 from collectors.search_client import SearchClient
 from pipeline.config import build_watchlist_queries, load_config, resolve_path
 from pipeline.investigate import Investigation, topic_from_text
@@ -75,9 +75,21 @@ def main(argv: list[str] | None = None) -> int:
 def _main(args: argparse.Namespace, cfg: dict) -> int:
     if args.check_search:
         return check_search(cfg, args.check_search)
+    cache_cfg = cfg.get("search", {}).get("cache") or {}
+    if not args.now and cache_cfg.get("mode") == "replay-only":
+        # The query text carries dates (after:YYYY-MM-DD) and recency uses "now": a replay at
+        # today's date would send different requests than the run it replays.
+        try:
+            args.now = replay_now(resolve_path(cfg, str(cache_cfg["dir"])))
+        except AmbiguousReplayTime as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(f"replay-only: --now defaults to the recorded run time {args.now}")
     now = datetime.fromisoformat(args.now) if args.now else datetime.now(UTC)
     if now.tzinfo is None:
         now = now.replace(tzinfo=UTC)
+    if cache_cfg:
+        cache_cfg["run_now"] = now.replace(microsecond=0).isoformat()
     st = cfg.get("storage", {})
     store = Store(resolve_path(cfg, st.get("jsonl_path", "data/ledger.jsonl")),
                   resolve_path(cfg, st.get("sqlite_path", "data/index.sqlite")), dry_run=args.dry_run)

@@ -37,6 +37,7 @@ uv run run.py --backend searxng --mode investigate --topic "your topic" --search
 - **One file per request:** `DIR/<key>.json`, where the key is sha256 of the backend name, the exact query text and all request params. The file holds the request, when it was fetched live (`fetched_at`) and the response body as received. Request headers, which can carry API keys, are never stored.
 - **record** (default): a request already in the cache is served from it, and anything else goes live and is saved.
 - **replay-only:** never goes live. A missing entry stops the run with `search cache miss: ...` and exit code 3. It's never treated as "no results".
+- **Dates in replays:** query text carries the resolved date (`after:2026-11-15`), and the date stays in the key. Each new entry records `run_now`, the recording run's "now". In replay-only mode without `--now`, the replay uses that time when every entry agrees on it, so it sends byte-identical requests. Otherwise it stops with exit 2 and lists the recorded times to pass as `--now`. Entries recorded before `run_now` existed always need `--now`.
 - **Provenance:** every `raw_hit` in the ledger carries `retrieval`, with `{"source": "cache"}` or `{"source": "live"}`, plus the cache key and live `fetched_at` when a cache is in use. A query that only one run sent is a live, `record`-mode entry in that run's ledger.
 
 Out of the box it runs offline against `config/fixtures/sample_results.json`. That file is **synthetic** data: the `CVE-2099-*` and `HB 9999` identifiers and stories are made up.
