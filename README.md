@@ -109,7 +109,7 @@ There's no config to edit: the topic itself becomes the watchlist entry. A resul
 **Clue and path hits:** a hit found through a clue counts as on-target only if it has the clue term **and** at least one significant word of the topic other than the state name, since every page about Oregon says "Oregon". The exception is a bill whose identity matches the clue's exactly (state, session and number all known and equal): that hit is the same bill and needs no topic word.
 
 **Bill identity:** a bill is identified by state, session and number when the hit shows them, written like `OR HB 4017 (2016)`. Any part that isn't shown is left out (`HB 4017`, `OR HB 4017`), never guessed.
-- **Spelled-out forms:** `House Bill 2052` and `H.B. 2052` both become `HB 2052`.
+- **Spelled-out forms:** `House Bill 2052`, `H.B. 2052` and `HB2052` all become `HB 2052`. An upper-case postal code right before the bill gives its state: `OR HB2052` on LegiScan or BillTrack50 is `OR HB 2052`.
 - **Session:** taken from OLIS paths (`/2023R1/`, `/2020S1/`), from "2023 Regular Session" or "Oregon Laws 2023", or from a year right after the bill, as in `HB 4017 (2026)`.
 - **State:** taken from the host (`oregonlegislature.gov`, `*.or.us`), or from the text when it names exactly one state.
 - **Matching:** the same number with two different known sessions is two different bills. A clue `OR HB 4017 (2022)` doesn't match a 2016 page about another HB 4017. A bill clue is searched with its session year: `"HB 4017" Oregon 2022`.
@@ -193,6 +193,9 @@ Every run writes `reports/<Brief ID>.html` and `.md` in the Notitia Civica World
 - **Sections:** Bottom Line, Status, Signals, Discarded, Leads and Sources.
 - **Signal entries:** each one gives what happened, the evidence and its provenance, the verification level, and any counter-evidence.
 - **Leads:** written as paste-ready research prompts with a scope, what to check, and what would confirm or rule each one out.
+- **Topics:** shown by their text (the watchlist's `topic`, or the investigation topic), never the internal ID. The Bottom Line counts followed leads against usable (tier 1 + 2) leads per run, the same numbers the pick reasons state.
+- **Headlines:** a title that's only page numbers or only the site's name (`1 2 3 … 29`, `Oregonlegislature`) gives way to the snippet's first sentence, then the URL path. Broken PDF ligatures (`informaΘon`, `hΣps`, `Respondent¶s`) are repaired for display only; stored evidence and its hashes keep the text as received.
+- **Lead prompts:** no date scope unless the topic names a time window, and no lead whose name is only generic words (`Business Services`, `Regular Session`).
 - **Text:** every line is a stored fact or a rule outcome, and the HTML and Markdown versions carry identical text (a test checks this). Print the HTML from the browser to get a PDF.
 
 ## threat-signal-console and moby-dork

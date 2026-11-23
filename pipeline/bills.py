@@ -35,6 +35,9 @@ TEXT_SESSION_RE = re.compile(r"\b" + _YEAR + r"\s+(?:[A-Za-z]+\s+)?(?:Regular\s+
 SPECIAL_SESSION_RE = re.compile(r"\b" + _YEAR + r"\s+(First|Second|Third)\s+Special\s+Session\b", re.IGNORECASE)
 LAWS_RE = re.compile(r"\b(?:" + "|".join(re.escape(s) for s in STATES) + r")\s+Laws\s+" + _YEAR + r"\b",
                      re.IGNORECASE)
+# A postal code written right before the bill, upper case: 'OR HB2052', 'OR HB 2052' (LegiScan,
+# BillTrack50). Case-sensitive, so the word 'or' never reads as Oregon.
+CODE_BILL_RE = re.compile(r"(?<![A-Za-z])([A-Z]{2})\s+" + _ABBR + r"\b")
 ADJACENT_YEAR_RE = re.compile(r"\b" + _ABBR + r"\s*\(" + _YEAR + r"\)")
 _ORDINAL = {"first": 1, "second": 2, "third": 3}
 _HOST_NAMES = sorted(((s.casefold().replace(" ", ""), s) for s in STATES), key=lambda x: -len(x[0]))
@@ -104,6 +107,11 @@ def qualify(bills: list[str], text: str, url: str = "") -> list[str]:
     code = STATES[state].upper() if state else None
     sessions = _sessions(flat, parts.path)
     common = next(iter(sessions)) if len(sessions) == 1 else None
+    codes = {c for c in STATES.values()}
+    prefixed: dict[str, set[str]] = {}
+    for m in CODE_BILL_RE.finditer(flat):
+        if m.group(1).casefold() in codes:
+            prefixed.setdefault(f"{m.group(2)} {int(m.group(3))}", set()).add(m.group(1))
     adjacent: dict[str, set[str]] = {}
     for m in ADJACENT_YEAR_RE.finditer(flat):
         adjacent.setdefault(f"{m.group(1)} {int(m.group(2))}", set()).add(m.group(3))
@@ -111,7 +119,8 @@ def qualify(bills: list[str], text: str, url: str = "") -> list[str]:
     for b in bills:
         years = adjacent.get(b, set())
         session = next(iter(years)) if len(years) == 1 else (None if years else common)
-        out.append(format_bill(code, b, session))
+        own = prefixed.get(b, set())
+        out.append(format_bill(next(iter(own)) if len(own) == 1 else code, b, session))
     return out
 
 

@@ -23,7 +23,7 @@ from urllib.parse import unquote, urlsplit
 from pipeline.bills import compatible, exact, parse_bill
 from pipeline.extract import DEFAULT_ID_PATTERNS
 from pipeline.models import TIER_1, TIER_2, TIER_3, Lead, ScoreResult
-from pipeline.us_states import state_in_hit
+from pipeline.us_states import STATES, state_in_hit
 
 # Hosts that are government even without a .gov suffix: US state domains like
 # secure.sos.state.or.us (the older state.<postal code>.us namespace).
@@ -101,10 +101,14 @@ def is_on_target(lead: Lead, topic: dict[str, Any], extra_terms: tuple[str, ...]
     state = topic.get("state")
     stated = state_in_hit(state, text, lead.normalized_url, lead.domain) if state else True
 
+    hit_bills = [v for k, v in lead.extracted.identifiers if k == "us_state_bill"]
+    code = STATES[state].upper() if state else None
+    if code and any((parse_bill(b) or (None,))[0] == code for b in hit_bills):
+        stated = True  # 'OR HB2052': the bill itself carries the topic's state
+
     def counts(term: str) -> bool:  # a bill number counts only alongside the topic's state
         return stated or not parse_bill(term)
 
-    hit_bills = [v for k, v in lead.extracted.identifiers if k == "us_state_bill"]
     hit_ids = {v.casefold() for _, v in lead.extracted.identifiers}
 
     def mentioned(term: str) -> bool:

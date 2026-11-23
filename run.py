@@ -142,15 +142,16 @@ def _main(args: argparse.Namespace, cfg: dict) -> int:
             for pv in stats.pivots:
                 print(f"  pivot {pv['term']!r} <- {pv['parent_lead_id']} ({pv['query_id']})")
 
+        topic_names = {w["id"]: w.get("topic") or w["id"] for w in cfg.get("watchlist", [])}
         if args.dry_run:
             print("\n[dry-run] nothing written. Brief preview:\n")
-            print(render_markdown(build_brief(collect(store, topic_id=topic_id), now=now.replace(microsecond=0),
+            print(render_markdown(build_brief(collect(store, topic_id=topic_id, topic_names=topic_names), now=now.replace(microsecond=0),
                                               title=args.title, web=build_web(store, topic_id) if topic_id else None)))
             return 0
         if not args.no_report:
             paths = write_report(store, resolve_path(cfg, st.get("reports_dir", "reports")),
                                  json_summary=args.json, stamp=now.replace(microsecond=0).isoformat(),
-                                 title=args.title, topic_id=topic_id)
+                                 title=args.title, topic_id=topic_id, topic_names=topic_names)
             for kind, path in paths.items():
                 print(f"{kind}: {path}")
         if args.export_stix:
