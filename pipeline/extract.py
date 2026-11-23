@@ -137,7 +137,9 @@ def candidate_entities(body: str, patterns: dict[str, str], exclude_folded: set[
 
 
 def extract_signals(text: str, topic: dict[str, Any], cfg: dict[str, Any], source_url: str,
-                    body: str | None = None) -> Extracted:
+                    body: str | None = None, id_only_text: str = "") -> Extracted:
+    """`id_only_text` (a search engine's extra snippets) is read for identifiers only: never for
+    names, keywords, dates or URLs, and it is not evidence (it stays out of raw_hash)."""
     ecfg = cfg.get("extract", {})
     patterns = ecfg.get("identifier_patterns") or DEFAULT_ID_PATTERNS
     folded = text.casefold()
@@ -147,6 +149,7 @@ def extract_signals(text: str, topic: dict[str, Any], cfg: dict[str, Any], sourc
     matched_folded = {m.casefold() for m in matched}
 
     jurisdictions = ecfg.get("code_citations", ["or"])
+    id_text = f"{text}\n{id_only_text}" if id_only_text else text
     candidates = candidate_entities(body if body is not None else text, patterns, matched_folded, jurisdictions)
     candidates = candidates[: int(ecfg.get("max_candidate_entities", 15))]
 
@@ -157,8 +160,8 @@ def extract_signals(text: str, topic: dict[str, Any], cfg: dict[str, Any], sourc
         entities_matched=tuple(matched),
         entities_candidate=tuple(candidates),
         # bills carry state + session when the hit shows them ("OR HB 4017 (2016)"), see pipeline.bills
-        identifiers=tuple(sorted(set(qualify_identifiers(find_identifiers(text, patterns), text, source_url))
-                                 | set(find_citations(text, jurisdictions)))),
+        identifiers=tuple(sorted(set(qualify_identifiers(find_identifiers(id_text, patterns), id_text, source_url))
+                                 | set(find_citations(id_text, jurisdictions)))),
         domains=tuple(domains),
         urls=tuple(urls),
         dates=tuple(find_dates(text)),
@@ -171,7 +174,9 @@ def extract_lead(record: RawRecord, topic: dict[str, Any], cfg: dict[str, Any]) 
     url = str(p.get("url") or record.source_url)
     title = str(p.get("title") or "")
     snippet = str(p.get("snippet") or "")
-    extracted = extract_signals(f"{title}\n{snippet}", topic, cfg, url, body=snippet)
+    extra = (p.get("source_fields") or {}).get("extra_snippets") if isinstance(p.get("source_fields"), dict) else None
+    extra_text = "\n".join(str(x) for x in extra) if isinstance(extra, list) else ""
+    extracted = extract_signals(f"{title}\n{snippet}", topic, cfg, url, body=snippet, id_only_text=extra_text)
     chash = canonical_hash(url, title, tuple(v for _, v in extracted.identifiers))
     return Lead(
         lead_id=lead_id_for(chash),

@@ -24,7 +24,7 @@ uv run run.py --backend searxng --check-search
 uv run run.py --backend searxng --mode investigate --topic "your topic"
 ```
 
-**Brave Search API:** `--backend brave` calls Brave's Web Search API directly, with no SearXNG in between. Put your key in the environment as `BRAVE_SEARCH_KEY`; it's sent in the `X-Subscription-Token` header and never stored. Results map `description` to the snippet and `page_age` to the publish date (a missing date stays missing), and `<strong>` highlight tags are stripped from titles and snippets. `extra_snippets` stays in the raw payload, outside the evidence hash.
+**Brave Search API:** `--backend brave` calls Brave's Web Search API directly, with no SearXNG in between. Put your key in the environment as `BRAVE_SEARCH_KEY`; it's sent in the `X-Subscription-Token` header and never stored. Results map `description` to the snippet and `page_age` to the publish date (a missing date stays missing), and `<strong>` highlight tags are stripped from titles and snippets. `extra_snippets` stays in the raw payload, outside the evidence hash. Identifiers in it (bills, OAR/ORS citations) are extracted; names, dates and URLs in it are not.
 
 **Key safety:** the key goes only into the request header. It's scrubbed out of every error message, even when the server echoes it back, and it never reaches the ledger, the index, cache files or keys, the reports or terminal output; a test checks each of these against a stand-in server that echoes the key. That stand-in mirrors a real Brave response's key names, filled with synthetic values, so no third-party text is stored in the repo.
 
