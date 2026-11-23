@@ -106,7 +106,7 @@ There's no config to edit: the topic itself becomes the watchlist entry. A resul
 2. **Clues:** take the strongest leads (verified first, then by score). From each one, collect the IDs, names and other sites it mentions that your topic didn't, and search each of them.
 3. **Paths:** take the clues whose searches brought back new scored evidence, not just the lead they came from. Give each one two searches: the **official record** (`.gov` or PDF) and **independent coverage** (the clue plus your topic).
 
-**Clue and path hits:** a hit found through a clue counts as on-target only if it has the clue term **and** at least one significant word of the topic.
+**Clue and path hits:** a hit found through a clue counts as on-target only if it has the clue term **and** at least one significant word of the topic other than the state name, since every page about Oregon says "Oregon". The exception is a bill whose identity matches the clue's exactly (state, session and number all known and equal): that hit is the same bill and needs no topic word.
 
 **Bill identity:** a bill is identified by state, session and number when the hit shows them, written like `OR HB 4017 (2016)`. Any part that isn't shown is left out (`HB 4017`, `OR HB 4017`), never guessed.
 - **Spelled-out forms:** `House Bill 2052` and `H.B. 2052` both become `HB 2052`.

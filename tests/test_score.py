@@ -133,7 +133,9 @@ def test_clue_term_needs_a_topic_word_in_an_investigation(cfg):
         return score_lead(inv_lead(cfg, topic, "https://data.cms.gov/x", title, snippet), ctx, topic, cfg, NOW).reasons[0]
 
     assert reason("Medicare Opt Out Affidavits", "provider list").startswith("off_target")   # clue term only
-    assert not reason("Opt Out", "how to leave Oregon mailing lists").startswith("off_target")  # + "Oregon"
+    # the state alone never counts as the topic word (the topic names Oregon, so every Oregon page has it)
+    assert reason("Opt Out", "how to leave Oregon mailing lists").startswith("off_target")
+    assert not reason("Opt Out", "how to leave Oregon data lists").startswith("off_target")   # + "data"
     assert not reason("Opt Out of brokers").startswith("off_target")      # word start: 'brokers' has 'broker'
     assert reason("Opt Out of metadata sharing").startswith("off_target")  # 'metadata' isn't the word 'data'
     assert reason("Oregon registry news").startswith("off_target")         # topic words without the clue term

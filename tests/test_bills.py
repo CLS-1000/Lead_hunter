@@ -129,3 +129,33 @@ def test_session_qualified_bill_clue_searches_carry_the_year(cfg, store, client)
 
 
 from pipeline.extract import extract_lead  # noqa: E402
+
+
+# --- 2c: the state alone never counts as the topic word; exact bill identity needs none -----
+
+def _clue_reason(cfg, url, title, snippet, clue):
+    from pipeline.investigate import topic_from_text
+    from pipeline.score import ScoringContext, score_lead
+    from tests.conftest import NOW
+    from tests.helpers import make_record
+    t = topic_from_text("Oregon data broker registry", cfg)
+    cfg["scoring"]["weights"] = {"credibility": 100, "density": 0, "novelty": 0, "recency_velocity": 0}
+    lead = extract_lead(make_record(url, title=title, snippet=snippet, topic_id=t["id"]), t, cfg)
+    return score_lead(lead, ScoringContext(extra_terms=(clue,)), t, cfg, NOW).reasons[0]
+
+
+def test_state_alone_is_not_the_topic_word_for_a_clue_hit(cfg):
+    # The 2016 HB 4017 fiscal page: the bill plus "Oregon", nothing else of the topic
+    assert _clue_reason(cfg, "https://example.org/a", "HB 4017 fiscal impact", "78th Oregon Legislative Assembly",
+                        "HB 4017").startswith("off_target")
+    assert not _clue_reason(cfg, "https://example.org/a", "HB 4017 fiscal impact", "Oregon data broker",
+                            "HB 4017").startswith("off_target")
+
+
+def test_exact_bill_identity_needs_no_topic_word(cfg):
+    page = ("https://olis.oregonlegislature.gov/liz/2023r1/Measures/Overview/HB2052",
+            "HB2052 2023 Regular Session - Oregon Legislative Information System",
+            "After that time, the registration system will close.")
+    assert not _clue_reason(cfg, *page, "OR HB 2052 (2023)").startswith("off_target")   # all three known, equal
+    assert _clue_reason(cfg, *page, "OR HB 2052").startswith("off_target")              # session unknown: not exact
+    assert _clue_reason(cfg, *page, "OR HB 2052 (2021)").startswith("off_target")       # other session

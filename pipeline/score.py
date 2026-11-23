@@ -20,7 +20,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from pipeline.bills import compatible, parse_bill
+from pipeline.bills import compatible, exact, parse_bill
 from pipeline.extract import DEFAULT_ID_PATTERNS
 from pipeline.models import TIER_1, TIER_2, TIER_3, Lead, ScoreResult
 from pipeline.us_states import state_in_hit
@@ -117,10 +117,17 @@ def is_on_target(lead: Lead, topic: dict[str, Any], extra_terms: tuple[str, ...]
         v.casefold() in {t.casefold() for t in topic_ids} and counts(v) for _, v in lead.extracted.identifiers
     ):
         return True
+    # A clue bill whose identity the hit matches exactly (state, session, number all known
+    # and equal) is the same bill: on-target on its own, no topic word needed.
+    if any(parse_bill(t) and any(exact(t, b) for b in hit_bills) for t in extra_terms):
+        return True
     if not any(t and mentioned(t) and counts(t) for t in extra_terms):
         return False
     if topic.get("investigation"):
-        return any(has_word(text, w) for w in words)
+        # The state alone never counts as the topic word: every page about the state has it.
+        state_words = set(state.casefold().split()) if state else set()
+        own = [w for w in words if w.casefold() not in state_words] or words
+        return any(has_word(text, w) for w in own)
     return True
 
 
