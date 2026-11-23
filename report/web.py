@@ -17,6 +17,7 @@ from typing import Any
 
 from pipeline.models import TIER_1, TIER_2
 from pipeline.store import Store
+from report.display import display_title
 
 USABLE = (TIER_1, TIER_2)
 PATH_LABEL = {"path_primary": "official record", "path_corroboration": "independent coverage"}
@@ -41,7 +42,8 @@ def build_web(store: Store, inv_id: str, max_leads: int = 10) -> dict[str, Any] 
     def lead_node(row: Any, kind: str) -> str:
         nid = f"lead:{row['lead_id']}"
         if nid not in nodes:
-            nodes[nid] = {"id": nid, "kind": kind, "label": row["title"] or row["normalized_url"],
+            label = display_title(row["title"], row["normalized_url"], row["snippet"], row["domain"])
+            nodes[nid] = {"id": nid, "kind": kind, "label": label,
                           "url": row["normalized_url"], "tier": row["tier"], "score": row["score"],
                           "lead_id": row["lead_id"], "picked": None}
         return nid
@@ -198,10 +200,39 @@ def _short(s: str, n: int = 30) -> str:
     return s if len(s) <= n else s[: n - 1].rstrip() + "…"
 
 
+# Print geometry: the figure spans the text width of a letter page (8.5in - 2 x 0.55in = 7.4in),
+# so one viewBox unit prints at PRINT_WIDTH_PT / VIEWBOX width points.
+VIEWBOX = (-600, -470, 1200, 980)
+PRINT_WIDTH_PT = 532.8
+LABEL_FONT = 19          # 19 units x 0.444 = 8.4pt in print
+MAX_LABELS = 7           # plus the topic in the hub: at most 8 labelled nodes
+HUB_R = 72
+INK, PAPER = "#1C1A17", "#F7F4EC"
+
+
+def label_box(x: float, y: float, anchor: str, fs: float, text: str) -> tuple[float, float, float, float]:
+    """Conservative box (left, top, right, bottom) for a serif label: 0.55 em per character."""
+    w = len(text) * 0.55 * fs
+    left = x if anchor == "start" else x - w if anchor == "end" else x - w / 2
+    return (left, y - 0.9 * fs, left + w, y + 0.3 * fs)
+
+
+def _overlaps(a, b) -> bool:
+    return not (a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1])
+
+
+def _label_priority(n: dict[str, Any]) -> tuple:
+    k = n["kind"]
+    return (0 if n.get("picked") and k in ("lead", "finding") else 1 if n.get("picked") and k == "clue"
+            else 2 if k == "clue" else 3 if n.get("tier") == TIER_1 else 4 if k != "path" else 5,
+            -(n.get("score") or 0), n["id"])
+
+
 def render_svg(web: dict[str, Any]) -> str:
     nodes, pos = web["nodes"], _layout(web)
     e = html.escape
-    parts = ['<svg class="web" viewBox="-600 -470 1200 980" xmlns="http://www.w3.org/2000/svg" role="img" '
+    vx, vy, vw, vh = VIEWBOX
+    parts = [f'<svg class="web" viewBox="{vx} {vy} {vw} {vh}" role="img" '
              f'aria-label="Web of possibilities for {e(web["topic"])}">',
              '<g fill="none" stroke="#8a8478" stroke-width="0.6">']
     rings = sorted({round(math.hypot(x, y / 0.86)) for nid, (x, y, _) in pos.items() if nid != "topic"})
@@ -210,69 +241,115 @@ def render_svg(web: dict[str, Any]) -> str:
     for ed in web["edges"]:
         if ed["src"] in pos and ed["dst"] in pos:
             (x1, y1, _), (x2, y2, _) = pos[ed["src"]], pos[ed["dst"]]
-            dash = (' stroke-dasharray="3 4" stroke="#1C1A17" stroke-width="0.7" opacity="0.35"'
-                    if ed["kind"] == "cross" else ' stroke="#1C1A17" stroke-width="1.1" opacity="0.8"')
+            dash = (f' stroke-dasharray="3 4" stroke="{INK}" stroke-width="0.7" opacity="0.35"'
+                    if ed["kind"] == "cross" else f' stroke="{INK}" stroke-width="1.1" opacity="0.8"')
             parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}"{dash}/>')
     parts.append("</g>")
-    ink = "#1C1A17"
+
+    # Shapes: every node is drawn, labelled or not. Each shape is also an obstacle for labels.
+    obstacles: list[tuple[float, float, float, float]] = [(-HUB_R, -HUB_R, HUB_R, HUB_R)]
     for nid, n in nodes.items():
         if nid not in pos:
             continue
-        x, y, ang = pos[nid]
+        x, y, _ = pos[nid]
         k = n["kind"]
         title = e(n["label"] + (f" — {n.get('url', '')}" if n.get("url") else ""))
-        parts.append(f"<g><title>{title}</title>")
+        parts.append(f'<g class="node"><title>{title}</title>')
         if k == "topic":
-            parts.append(f'<circle cx="0" cy="0" r="50" fill="#F7F4EC" stroke="{ink}" stroke-width="2"/>'
-                         f'<circle cx="0" cy="0" r="45" fill="none" stroke="{ink}" stroke-width="0.7"/>')
+            parts.append(f'<circle cx="0" cy="0" r="{HUB_R}" fill="{PAPER}" stroke="{INK}" stroke-width="2"/>'
+                         f'<circle cx="0" cy="0" r="{HUB_R - 6}" fill="none" stroke="{INK}" stroke-width="0.7"/>')
             words, lines, cur = n["label"].split(), [], ""
             for w in words:
-                if len(cur) + len(w) > 12 and cur:
+                if len(cur) + len(w) > 11 and cur:
                     lines.append(cur)
                     cur = w
                 else:
                     cur = (cur + " " + w).strip()
-            lines.append(cur)
-            lines = lines[:4]
-            y0 = -8 * (len(lines) - 1)
-            for i, ln in enumerate(lines):
-                parts.append(f'<text x="0" y="{y0 + 16 * i + 5}" text-anchor="middle" font-size="14" '
-                             f'font-weight="700">{e(ln)}</text>')
-            parts.append("</g>")
+            lines = (lines + [cur])[:4]
+            y0 = -11 * (len(lines) - 1) + 7
+            spans = "".join(f'<tspan x="0" y="{y0 + 22 * i}">{e(_short(ln, 12))}</tspan>' for i, ln in enumerate(lines))
+            parts.append(f'<text font-size="{LABEL_FONT + 1}" font-weight="700" text-anchor="middle">{spans}</text></g>')
             continue
         filled = n.get("tier") == TIER_1
+        r = 9
         if k in ("lead", "finding"):
             r = 9 if k == "lead" else 7
-            parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r}" fill="{ink if filled else "#F7F4EC"}" '
-                         f'stroke="{ink}" stroke-width="1.2"/>')
+            parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{r}" fill="{INK if filled else PAPER}" '
+                         f'stroke="{INK}" stroke-width="1.2"/>')
         elif k == "clue":
-            s = 9
-            parts.append(f'<polygon points="{x:.1f},{y - s:.1f} {x + s:.1f},{y:.1f} {x:.1f},{y + s:.1f} '
-                         f'{x - s:.1f},{y:.1f}" fill="{"#1C1A17" if n["picked"] else "#F7F4EC"}" '
-                         f'stroke="{ink}" stroke-width="1.2"/>')
+            parts.append(f'<polygon points="{x:.1f},{y - 9:.1f} {x + 9:.1f},{y:.1f} {x:.1f},{y + 9:.1f} '
+                         f'{x - 9:.1f},{y:.1f}" fill="{INK if n["picked"] else PAPER}" '
+                         f'stroke="{INK}" stroke-width="1.2"/>')
         else:
-            parts.append(f'<rect x="{x - 5:.1f}" y="{y - 5:.1f}" width="10" height="10" fill="#F7F4EC" '
-                         f'stroke="{ink}" stroke-width="1.1"/>')
+            r = 5
+            parts.append(f'<rect x="{x - 5:.1f}" y="{y - 5:.1f}" width="10" height="10" fill="{PAPER}" '
+                         f'stroke="{INK}" stroke-width="1.1"/>')
         if n.get("picked") and k in ("lead", "finding"):
-            parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="14" fill="none" stroke="{ink}" stroke-width="1.1"/>')
-        cos = math.cos(ang)
-        anchor = "start" if cos > 0.2 else "end" if cos < -0.2 else "middle"
-        dx = 16 if anchor == "start" else -16 if anchor == "end" else 0
-        dy = 5 if anchor != "middle" else (24 if math.sin(ang) > 0 else -16)
-        label = _short(n["label"], 22 if k == "path" else 26)
-        style = ' font-style="italic"' if k == "path" else (' font-weight="700"' if k == "clue" else "")
-        parts.append(f'<text x="{x + dx:.1f}" y="{y + dy:.1f}" text-anchor="{anchor}" font-size="13"{style}>'
-                     f"{e(label)}</text></g>")
-    parts.append(
-        '<g font-size="13" transform="translate(-590,470) scale(1.25)">'
-        f'<circle cx="6" cy="0" r="5" fill="{ink}"/><text x="16" y="4">verified</text>'
-        f'<circle cx="86" cy="0" r="5" fill="#F7F4EC" stroke="{ink}"/><text x="96" y="4">unverified</text>'
-        f'<circle cx="176" cy="0" r="9" fill="none" stroke="{ink}"/><circle cx="176" cy="0" r="5" fill="{ink}"/>'
-        '<text x="190" y="4">picked lead</text>'
-        f'<polygon points="276,-6 282,0 276,6 270,0" fill="{ink}"/><text x="288" y="4">clue followed</text>'
-        f'<rect x="372" y="-4" width="8" height="8" fill="#F7F4EC" stroke="{ink}"/><text x="386" y="4">search path</text>'
-        f'<line x1="462" y1="0" x2="490" y2="0" stroke="{ink}" stroke-dasharray="4 3"/>'
-        '<text x="496" y="4">trail crosses back</text></g>')
+            r = 14
+            parts.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="14" fill="none" stroke="{INK}" stroke-width="1.1"/>')
+        parts.append("</g>")
+        obstacles.append((x - r, y - r, x + r, y + r))
+
+    # Labels: the most important nodes first; a label goes in only if it fits the frame and
+    # touches no other label or node (shortened if that helps). The Trail lists every node in full.
+    legend_top = vy + vh - 2.2 * LABEL_FONT
+    frame = (vx + 4, vy + 4, vx + vw - 4, legend_top - 6)
+    placed: list[tuple[float, float, float, float]] = []
+    labels = []
+    for nid, n in sorted(((i, n) for i, n in nodes.items() if i in pos and n["kind"] != "topic"),
+                         key=lambda kv: _label_priority(kv[1])):
+        if len(labels) >= MAX_LABELS:
+            break
+        x, y, ang = pos[nid]
+        cos, sin = math.cos(ang), math.sin(ang)
+        own = [o for o in obstacles if o[0] <= x <= o[2] and o[1] <= y <= o[3]]
+        tries = []
+        side = "start" if cos >= 0 else "end"
+        for anchor in (side, "end" if side == "start" else "start"):
+            dx = 18 if anchor == "start" else -18
+            tries.append((anchor, x + dx, y + 0.3 * LABEL_FONT))
+        tries.append(("middle", x, y + (2.0 * LABEL_FONT if sin > 0 else -1.0 * LABEL_FONT)))
+        done = False
+        for limit in (28, 20, 14):
+            text = _short(n["label"], limit)
+            for anchor, tx, ty in tries:
+                box = label_box(tx, ty, anchor, LABEL_FONT, text)
+                if not (frame[0] <= box[0] and box[2] <= frame[2] and frame[1] <= box[1] and box[3] <= frame[3]):
+                    continue
+                if any(_overlaps(box, b) for b in placed) or any(
+                        _overlaps(box, o) for o in obstacles if o not in own):
+                    continue
+                style = ' font-style="italic"' if n["kind"] == "path" else (
+                    ' font-weight="700"' if n["kind"] == "clue" else "")
+                labels.append(f'<text x="{tx:.1f}" y="{ty:.1f}" text-anchor="{anchor}" font-size="{LABEL_FONT}"'
+                              f'{style}>{e(text)}</text>')
+                placed.append(box)
+                done = True
+                break
+            if done:
+                break
+    parts.append('<g class="labels">' + "".join(labels) + "</g>")
+
+    # Legend: one line along the bottom, at label size.
+    fs, x, ly = LABEL_FONT, vx + 10, vy + vh - 0.9 * LABEL_FONT
+    items = [("verified", f'<circle cx="{{x}}" cy="{ly - 6:.1f}" r="6" fill="{INK}"/>'),
+             ("unverified", f'<circle cx="{{x}}" cy="{ly - 6:.1f}" r="6" fill="{PAPER}" stroke="{INK}"/>'),
+             ("picked lead", f'<circle cx="{{x}}" cy="{ly - 6:.1f}" r="10" fill="none" stroke="{INK}"/>'
+                             f'<circle cx="{{x}}" cy="{ly - 6:.1f}" r="5" fill="{INK}"/>'),
+             ("clue followed", f'<polygon points="{{x}},{ly - 14:.1f} {{x8}},{ly - 6:.1f} {{x}},{ly + 2:.1f} '
+                               f'{{xm8}},{ly - 6:.1f}" fill="{INK}"/>'),
+             ("search path", f'<rect x="{{xm5}}" y="{ly - 11:.1f}" width="10" height="10" fill="{PAPER}" '
+                             f'stroke="{INK}"/>'),
+             ("trail crosses back", f'<line x1="{{xm10}}" y1="{ly - 6:.1f}" x2="{{x10}}" y2="{ly - 6:.1f}" '
+                                    f'stroke="{INK}" stroke-dasharray="4 3"/>')]
+    leg = []
+    for text, icon in items:
+        cx = x + 12
+        leg.append(icon.format(x=f"{cx:.0f}", x8=f"{cx + 8:.0f}", xm8=f"{cx - 8:.0f}", xm5=f"{cx - 5:.0f}",
+                               xm10=f"{cx - 10:.0f}", x10=f"{cx + 10:.0f}"))
+        leg.append(f'<text x="{cx + 18:.0f}" y="{ly:.1f}" font-size="{fs}">{e(text)}</text>')
+        x = cx + 18 + len(text) * 0.55 * fs + 26
+    parts.append('<g class="legend">' + "".join(leg) + "</g>")
     parts.append("</svg>")
     return "".join(parts)
 
@@ -292,3 +369,4 @@ def web_summary(web: dict[str, Any]) -> dict[str, int]:
 
 def to_json(web: dict[str, Any]) -> str:
     return json.dumps(web, indent=2, ensure_ascii=False, default=str)
+

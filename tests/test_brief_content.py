@@ -128,6 +128,10 @@ def test_junk_titles_fall_back_to_snippet_or_url_path():
     snip = "Relating to registration of data brokers. Be It Enacted by the People."
     assert display_title(PAGES, "https://olis.oregonlegislature.gov/liz/2022R1/Downloads/MeasureDocument/HB4017",
                          snip, "olis.oregonlegislature.gov") == "Relating to registration of data brokers"
+    for fragment in ("B-Eng. HB 2052 SECTION 2.", "January 18, 2023 · To: Representative",
+                     "peace, health and safety, an emergency is declared."):
+        assert display_title(PAGES, "https://olis.oregonlegislature.gov/liz/2023R1/HB2052/B-Engrossed", fragment,
+                             "olis.oregonlegislature.gov") == "liz/2023R1/HB2052/B-Engrossed"
     assert display_title("Oregonlegislature", "https://olis.oregonlegislature.gov/liz/2023R1/Measures/HB2052", "",
                          "olis.oregonlegislature.gov") == "liz/2023R1/Measures/HB2052"
 
@@ -148,7 +152,8 @@ def test_broken_pdf_ligatures_are_repaired_for_display():
     assert fix_glyphs("informaΘon") == "information"
     assert fix_glyphs("hΣps://ordcbs.mylicense.com") == "https://ordcbs.mylicense.com"
     assert fix_glyphs("Respondent¶s website") == "Respondent's website"
-    ld = _ld("a", "Registration on eGov", snippet="Have the following informaΘon ready. hΣps://x Respondent¶s")
+    ld = _ld("a", "Registration on eGov", tier=TIER_1,
+             snippet="Have the following informaΘon ready. hΣps://x Respondent¶s")
     s = build_brief(_data([ld]), now=NOW)["signals"][0]
     assert "information" in s["what"] and "https://x" in s["what"] and "Respondent's" in s["what"]
 

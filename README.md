@@ -190,7 +190,8 @@ The old code doesn't record `run_now` in cache entries, so any later replay of `
 
 Every run writes `reports/<Brief ID>.html` and `.md` in the Notitia Civica World State Brief format:
 - **Layout:** full masthead on page 1, with a static ink globe mark (inline SVG, no script or external files) left of the name in the HTML only. Then a running head with the section name on every later page. Pearl paper, three ruled columns, and no paragraph, row, signal or lead split across columns or pages.
-- **Sections:** Bottom Line, Status, Signals, Discarded, Leads and Sources.
+- **Sections:** Bottom Line, Status, Signals, Discarded, Leads and Sources. Status follows the Bottom Line on page 1 and names each topic once above its table. Tier-1 signals get the full card; tier-2 signals are one line each (headline, site, score, reason). Body text is left-aligned.
+- **Web of Possibilities:** every node is drawn, but at most 8 are labelled (the topic plus the picked leads and clues first), at a size that prints at 8pt or more, with no label overlapping another label or node or running off the edge. The Trail lists every node in full.
 - **Signal entries:** each one gives what happened, the evidence and its provenance, the verification level, and any counter-evidence.
 - **Leads:** written as paste-ready research prompts with a scope, what to check, and what would confirm or rule each one out.
 - **Topics:** shown by their text (the watchlist's `topic`, or the investigation topic), never the internal ID. The Bottom Line counts followed leads against usable (tier 1 + 2) leads per run, the same numbers the pick reasons state.
