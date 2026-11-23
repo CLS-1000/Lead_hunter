@@ -24,12 +24,19 @@ uv run run.py --backend searxng --check-search
 uv run run.py --backend searxng --mode investigate --topic "your topic"
 ```
 
+**Brave Search API:** `--backend brave` calls Brave's Web Search API directly, with no SearXNG in between. Put your key in the environment as `BRAVE_SEARCH_KEY`; it's sent in the `X-Subscription-Token` header and never stored. Results map `description` to the snippet and `page_age` to the publish date (a missing date stays missing), and `<strong>` highlight tags are stripped from titles and snippets. `extra_snippets` stays in the raw payload, outside the evidence hash.
+
+**Key safety:** the key goes only into the request header. It's scrubbed out of every error message, even when the server echoes it back, and it never reaches the ledger, the index, cache files or keys, the reports or terminal output; a test checks each of these against a stand-in server that echoes the key. That stand-in mirrors a real Brave response's key names, filled with synthetic values, so no third-party text is stored in the repo.
+
+Brave runs at 1 request per second (`search.brave.rate_limit_per_sec`), and the "last week" angle uses `freshness=pw`. A 429 is retried after at least the wait the server asks for (`Retry-After`, or the `x-ratelimit-reset` of the window that's used up). If that window resets later than `max_rate_limit_wait_s` (60s), as a monthly quota does, the query fails with a plain message instead of sleeping. The run summary and the ledger's `run_finished` event record the last response's `x-ratelimit-*` headers.
+
 **Search health:** `--check-search [PHRASE]` sends two live queries, bypassing the cache: `"PHRASE"` and `"PHRASE" site:.gov`. It prints a table of the engines you asked SearXNG for, then a verdict:
 
 - **Per engine:** answered, failed (with SearXNG's reason: CAPTCHA, access denied, too many requests) or silent (asked for but never reported, such as an engine that's `inactive` in SearXNG's settings). Plus usable and hostless result counts, and whether it honours quotes (at least half of its results contain the phrase) and `site:` (at least 80% are on `.gov`).
 - **OK** (exit 0): an engine that honours both quotes and `site:` answered.
 - **DEGRADED** (exit 2): only engines that ignore them answered, so quoted and `site:` queries return look-alike noise.
 - **FAIL** (exit 1): the request failed, or nothing usable came back.
+- **With `--backend brave`:** the check makes no retries, so it costs at most 2 requests. Brave says for each result whether it applied the query's operators (`search_operators_fallback`). Quotes count as honoured when at least 80% of the plain query's results say they were applied. `site:` counts as honoured when at least 80% of the operator query's results say so and sit on `.gov`. If a daily or monthly rate-limit window shows 0 remaining, a `QUOTA:` line says so.
 
 **Dropped results:** a result with no URL, or with a URL that has no host (a broken engine's redirect like `http:///go/v1/...`), can't carry provenance, so it's dropped. The run summary, `--check-search` and the ledger's `run_finished` event count the drops per engine, so an engine that breaks shows up instead of failing silently. A lead with an empty domain is refused by the store.
 
@@ -101,6 +108,8 @@ There's no config to edit: the topic itself becomes the watchlist entry. A resul
 **Clue filter:** a name clue is skipped when it's a generic page verb (`Opt Out`, `Look Up`, `Sign Up`, `Learn More`, `Read More` and similar; `investigate.clue_stop_phrases`), or when fewer than `investigate.min_clue_carriers` (2) usable leads mention it.
 
 **Picks:** every pick is a fixed rule written to the ledger with its reason. A clue with nothing behind it is not followed. Each pick round takes at most one lead per site: a site already picked is skipped, and a clue stands on its best finding from a site no earlier clue used.
+
+**Cost warning:** before a live run (any backend except the fixture), investigate prints a request plan. It gives the exact round-1 query count and how many of those the search cache already holds, plus a ceiling for rounds 2–3 (`pick_leads × clues_per_lead` clues and `pick_clues × 2` paths). Which round 2–3 requests the cache will answer depends on round 1, so it can't be known in advance. Retries can add up to `max_retries` per request.
 
 **Going again:** running the same topic again follows the strongest leads not yet followed, including the previous run's findings. Clues and paths are never searched twice, so each run reaches one ring further out.
 

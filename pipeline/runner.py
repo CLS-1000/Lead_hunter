@@ -68,7 +68,9 @@ class Runner:
             raise ValueError(f"unknown mode {mode!r}")
         self.store.append("run_finished", {"finished_at": datetime.now(UTC).replace(microsecond=0).isoformat(),
                                             "stats": stats.as_dict(),
-                                            "search": {"dropped": self.client.stats.get("dropped", {})}}, self.run_id)
+                                            "search": {"dropped": self.client.stats.get("dropped", {}),
+                                                       "rate_limit": self.client.stats.get("rate_limit", {})}},
+                          self.run_id)
         return stats
 
     # ------------------------------------------------------------- collection

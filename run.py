@@ -118,9 +118,12 @@ def _main(args: argparse.Namespace, cfg: dict) -> int:
             inv = Investigation(cfg, store, SearchClient.from_config(cfg), args.topic, now=now,
                                 pick_leads=args.pick_leads, clues_per_lead=args.clues_per_lead,
                                 pick_clues=args.pick_clues)
+            if cfg.get("search", {}).get("backend", "fixture") != "fixture":
+                print_request_plan(inv.request_plan())
             ist = inv.run()
             print(f"{ist.run_id} [investigate] {ist.inv_id} " + json.dumps(ist.as_dict()))
             print_dropped(inv.runner.client)
+            print_rate_limit(inv.runner.client)
             if inv.runner.client.cache is not None:
                 print(f"  search cache {inv.runner.client.cache.dir}: " + json.dumps(inv.runner.client.cache.stats))
             for p in ist.picked_leads:
@@ -135,6 +138,7 @@ def _main(args: argparse.Namespace, cfg: dict) -> int:
         if args.mode not in ("report-only", "investigate"):
             print(f"{runner.run_id} [{args.mode}] " + json.dumps(stats.as_dict()))
             print_dropped(runner.client)
+            print_rate_limit(runner.client)
             for pv in stats.pivots:
                 print(f"  pivot {pv['term']!r} <- {pv['parent_lead_id']} ({pv['query_id']})")
 
@@ -163,6 +167,26 @@ def print_dropped(client: SearchClient) -> None:
         print(f"  search dropped {sum(per.values())} result(s), {labels.get(reason, reason)}: {detail}")
 
 
+def print_request_plan(p: dict) -> None:
+    """Cost warning before a live investigate run."""
+    print(f"request plan ({p['backend']}): round 1: {p['round1']} queries, {p['round1_cached']} answered by the "
+          f"cache, {p['round1_live']} live")
+    print(f"  rounds 2-3: at most {p['clues_max']} clue + {p['paths_max']} path queries; the cache answers any "
+          f"already recorded (which ones depends on round 1)")
+    if p["replay_only"]:
+        print("  replay-only: nothing goes live; a request missing from the cache stops the run")
+    else:
+        print(f"  at most {p['live_max']} live requests in all, plus up to {p['max_retries']} retries each")
+
+
+def print_rate_limit(client: SearchClient) -> None:
+    """The rate-limit headers of the last live response (x-ratelimit-*, Retry-After). Never the key."""
+    rl = client.stats.get("rate_limit")
+    if rl:
+        parts = " | ".join(f"{k.removeprefix('x-ratelimit-')} {v}" for k, v in rl.items())
+        print(f"  rate limit ({client.backend.name}, last live response): {parts}")
+
+
 def check_search(cfg: dict, text: str, site_suffix: str = ".gov") -> int:
     """Live health check, never through the search cache: the phrase in quotes, then the phrase
     + site:<suffix>. Prints per-engine health and OK / DEGRADED / FAIL (exit 0 / 2 / 1)."""
@@ -172,7 +196,8 @@ def check_search(cfg: dict, text: str, site_suffix: str = ".gov") -> int:
 
     name = cfg.get("search", {}).get("backend", "fixture")
     live_cfg = {**cfg, "search": {k: v for k, v in cfg.get("search", {}).items() if k != "cache"}}
-    client = SearchClient.from_config(live_cfg, max_retries=1)
+    # brave is metered: no retries, so the check costs at most 2 requests
+    client = SearchClient.from_config(live_cfg, max_retries=0 if name == "brave" else 1)
     b = client.backend
     plain_q = Query(query_id="check", topic_id="check", angle="entity", text=f'"{text}"')
     op_q = Query(query_id="check_site", topic_id="check", angle="entity", text=f'"{text}" site:{site_suffix}')
@@ -200,9 +225,16 @@ def check_search(cfg: dict, text: str, site_suffix: str = ".gov") -> int:
     for r in results[0][:5]:
         print(f"  {r.rank:>2}. {r.title[:80]}\n      {r.url}  ({r.published_at or 'no date'})")
     print_dropped(client)
-    health = eh.engine_health(requested, text, site_suffix, bodies[0], bodies[1])
+    print_rate_limit(client)
+    if name == "brave":
+        health = {"brave": eh.brave_health(site_suffix, bodies[0], bodies[1])}
+    else:
+        health = eh.engine_health(requested, text, site_suffix, bodies[0], bodies[1])
     print("\nengine health:")
     print(eh.format_health(health))
+    notes = eh.quota_notes(name, client.stats.get("rate_limit") or {})
+    for note in notes:
+        print(f"\nQUOTA: {note}")
     status, why = eh.verdict(health)
     print(f"\n{status}: {why}")
     return {"OK": 0, "DEGRADED": 2}.get(status, 1)

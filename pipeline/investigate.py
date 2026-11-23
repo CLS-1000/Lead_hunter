@@ -176,7 +176,7 @@ class Investigation:
 
         # Round 1: leads
         st.rounds["leads"] = RunStats()
-        r._collect(build_watchlist_queries({**self.cfg, "watchlist": [self.topic]}, r.now), st.rounds["leads"])
+        r._collect(self.round1_queries(), st.rounds["leads"])
         st.picked_leads = self._pick_leads()
 
         # Round 2: clues
@@ -199,8 +199,32 @@ class Investigation:
         # finished_at is the wall clock: "now" may be pinned (--now, replays) for scoring only
         finished = datetime.now(UTC).replace(microsecond=0).isoformat()
         self.store.append("run_finished", {"finished_at": finished, "stats": st.as_dict(),
-                                           "search": {"dropped": r.client.stats.get("dropped", {})}}, rid)
+                                           "search": {"dropped": r.client.stats.get("dropped", {}),
+                                                      "rate_limit": r.client.stats.get("rate_limit", {})}}, rid)
         return st
+
+    def round1_queries(self) -> list[Query]:
+        return build_watchlist_queries({**self.cfg, "watchlist": [self.topic]}, self.runner.now)
+
+    def request_plan(self) -> dict[str, Any]:
+        """What this run can cost before it starts. Round 1 is known exactly (and which of its
+        requests the search cache already holds); rounds 2-3 depend on round 1, so only a
+        ceiling is known: pick_leads x clues_per_lead clues, pick_clues x 2 paths."""
+        client, compiler = self.runner.client, self.runner.compiler
+        compiled = [c for q in self.round1_queries() for c in compiler.compile(q)]
+        cache, b = getattr(client, "cache", None), client.backend
+        cached = 0
+        if cache is not None and hasattr(b, "request_for"):
+            cached = sum(cache.path(cache.key(b.name, q.text, b.request_for(q)["params"])).exists() for q in compiled)
+        per_query = len(getattr(compiler, "engines", None) or [1])  # moby-dork: one request per dialect
+        clues_max = self.pick_leads_n * self.clues_per_lead * per_query
+        paths_max = self.pick_clues_n * 2 * per_query
+        replay = cache is not None and cache.mode == "replay-only"
+        live1 = 0 if replay else len(compiled) - cached
+        return {"backend": b.name, "round1": len(compiled), "round1_cached": cached, "round1_live": live1,
+                "clues_max": clues_max, "paths_max": paths_max, "replay_only": replay,
+                "live_max": 0 if replay else live1 + clues_max + paths_max,
+                "max_retries": getattr(client, "max_retries", 0)}
 
     def _issue(self, queries: list[Query]) -> None:
         for q in queries:
