@@ -118,7 +118,7 @@ There's no config to edit: the topic itself becomes the watchlist entry. A resul
 
 **Clue filter:** a name clue is skipped when it's made only of the topic's own words (`Data Brokers` for an Oregon data broker topic, since every significant word starts with a topic word), when it's a generic page verb (`Opt Out`, `Look Up`, `Sign Up`, `Learn More`, `Read More` and similar; `investigate.clue_stop_phrases`), or when fewer than `investigate.min_clue_carriers` (2) usable leads mention it.
 
-**Picks:** every pick is a fixed rule written to the ledger with its reason. A clue with nothing behind it is not followed. Each pick round takes at most one lead per site: a site already picked is skipped, and a clue stands on its best finding from a site no earlier clue used.
+**Picks:** every pick is a fixed rule written to the ledger with its reason. A clue with nothing behind it is not followed. Each pick round limits leads per site. A tier-2 lead or finding is only picked from a site nothing has been picked from yet. Tier-1 (verified) leads can share a site, up to 3 per host, because a document repository like OLIS keeps every bill's papers under one host. A clue stands on its best finding that the same limits allow.
 
 **Cost warning:** before a live run (any backend except the fixture), investigate prints a request plan. It gives the exact round-1 query count and how many of those the search cache already holds, plus a ceiling for rounds 2–3 (`pick_leads × clues_per_lead` clues and `pick_clues × 2` paths). Which round 2–3 requests the cache will answer depends on round 1, so it can't be known in advance. Retries can add up to `max_retries` per request.
 

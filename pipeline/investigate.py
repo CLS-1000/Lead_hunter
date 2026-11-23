@@ -60,6 +60,17 @@ def site_key(row: Any) -> str:
     return row["domain"] or f"(no domain:{row['lead_id']})"
 
 
+TIER1_PER_SITE = 3
+SITE_RULE = f"tier 1: up to {TIER1_PER_SITE} per site, tier 2: one per site"
+
+
+def site_allows(picked_per_site: dict[str, int], row: Any) -> bool:
+    """Tier-1 (verified) leads may share a host up to TIER1_PER_SITE picks: a document repository
+    like OLIS keeps every bill's papers under one host. Tier 2 only on a host not picked yet."""
+    n = picked_per_site.get(site_key(row), 0)
+    return n < TIER1_PER_SITE if row["tier"] == TIER_1 else n == 0
+
+
 def _fold(phrase: str) -> str:
     return " ".join(phrase.casefold().split())
 
@@ -249,15 +260,15 @@ class Investigation:
                 if row["tier"] in TIER_ORDER and row["lead_id"] not in followed]
         rows.sort(key=lambda x: (TIER_ORDER[x["tier"]], -x["score"], x["hop"], x["lead_id"]))
         picked: list[dict[str, Any]] = []
-        sites: set[str] = set()
-        for row in rows:  # at most one lead per site, so one site can't fill the round
+        sites: dict[str, int] = {}
+        for row in rows:  # one site can't fill the round; verified documents can share one
             if len(picked) >= self.pick_leads_n:
                 break
-            if site_key(row) in sites:
+            if not site_allows(sites, row):
                 continue
-            sites.add(site_key(row))
+            sites[site_key(row)] = sites.get(site_key(row), 0) + 1
             rank = len(picked) + 1
-            reason = (f"#{rank} of {len(rows)} usable leads not yet followed (one per site): {row['tier']}, "
+            reason = (f"#{rank} of {len(rows)} usable leads not yet followed ({SITE_RULE}): {row['tier']}, "
                       f"score {row['score']:.1f}" + (f", found at hop {row['hop']}" if row["hop"] else ""))
             self._pick("leads", row["lead_id"], rank, reason)
             picked.append({"lead_id": row["lead_id"], "title": row["title"], "score": row["score"],
@@ -368,19 +379,19 @@ class Investigation:
             scored.append((0 if new else 1, TIER_ORDER[best["tier"]], -best["score"], order, q, ranked, len(new)))
         scored.sort(key=lambda x: x[:4])
         picked: list[dict[str, Any]] = []
-        sites: set[str] = set()
+        sites: dict[str, int] = {}
         for *_, q, ranked, n_new in scored:
             if len(picked) >= self.pick_clues_n:
                 break
             # one lead per site: a clue stands on its best finding from a site no earlier pick used
-            best = next((r for r in ranked if site_key(r) not in sites), None)
+            best = next((r for r in ranked if site_allows(sites, r)), None)
             if best is None:
                 continue  # everything it found is on sites already picked; not followed
-            sites.add(site_key(best))
+            sites[site_key(best)] = sites.get(site_key(best), 0) + 1
             rank = len(picked) + 1
             reason = (f"#{rank} of {len(scored)} clues with usable evidence (of {len(clue_qs)} searched): "
                       f"{n_new} new finding(s), best {best['tier']} at score {best['score']:.1f} "
-                      f"on {best['domain']} (one per site)")
+                      f"on {best['domain']} ({SITE_RULE})")
             self._pick("clues", q.query_id, rank, reason)
             picked.append({"query_id": q.query_id, "term": q.term, "kind": q.angle.removeprefix("clue_"),
                            "best_lead_id": best["lead_id"], "hop": q.hop, "reason": reason})

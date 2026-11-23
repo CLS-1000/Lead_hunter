@@ -211,9 +211,13 @@ def test_one_lead_per_site_in_each_pick_round(cfg, store):
     assert sorted(lead_sites) == ["cisa.gov", "nvd.nist.gov"]   # 3 cisa.gov leads, only one picked
 
     assert {c["term"] for c in st.clues} >= {"HB 12", "HB 13", "HB 14"}
-    clue_sites = [store.get_lead(c["best_lead_id"])["domain"] for c in st.picked_clues]
-    assert len(clue_sites) == len(set(clue_sites)) == 2          # 3 clues with evidence, 2 sites -> 2 picks
-    assert all(c["reason"].endswith("(one per site)") for c in st.picked_clues)
+    best = [store.get_lead(c["best_lead_id"]) for c in st.picked_clues]
+    assert best
+    for host in {b["domain"] for b in best}:
+        on_host = [b for b in best if b["domain"] == host]
+        assert len(on_host) <= 3                                             # tier 1: up to 3 per site
+        assert all(b["tier"] == TIER_1 for b in on_host) or len(on_host) == 1  # tier 2: one per site
+    assert all(c["reason"].endswith("(tier 1: up to 3 per site, tier 2: one per site)") for c in st.picked_clues)
 
 
 def test_finished_at_is_the_real_finish_time_not_the_pinned_now(cfg, store, client):
@@ -252,3 +256,33 @@ def test_name_clue_made_only_of_topic_words_is_never_searched(cfg, store):
     _, st = run_inv(cfg, store, client, topic="Zeta Registry", clues_per_lead=10)
     terms = {c["term"] for c in st.clues}
     assert "Marlow Systems" in terms and "Registry Zeta" not in terms
+
+
+# --- one per site, except tier 1: up to 3 verified leads per host -------------------------------
+
+class VerifiedRepoBackend:
+    """Four tier-1 documents on one host (like OLIS under /liz/), a tier-2 page there, one elsewhere."""
+    name = "verified-repo"
+
+    def search(self, query):
+        if "zeta registry" not in query.text.casefold():
+            return []
+        pages = [{"url": f"https://cisa.gov/p{i}", "title": f"Zeta Registry HB {10*i+1} HB {10*i+2} HB {10*i+3}",
+                  "snippet": f"Zeta Registry record {i} from cisa", "published_at": "2026-11-20T00:00:00Z"}
+                 for i in range(1, 5)]
+        return pages + [
+            {"url": "https://cisa.gov/plain", "title": "Zeta Registry plain", "snippet": "Zeta Registry plain page"},
+            {"url": "https://nvd.nist.gov/x", "title": "Zeta Registry nvd", "snippet": "Zeta Registry nvd page"}]
+
+
+def test_tier1_leads_share_a_host_up_to_three_tier2_keeps_one_per_site(cfg, store):
+    from collectors.search_client import SearchClient
+    client = SearchClient(VerifiedRepoBackend(), rate_limit_per_sec=0, sleep=lambda s: None)
+    _, st = run_inv(cfg, store, client, topic="Zeta Registry", pick_leads=6)
+    picked = {store.get_lead(p["lead_id"])["normalized_url"]: p["tier"] for p in st.picked_leads}
+    cisa = {u for u in picked if u.startswith("https://cisa.gov/p")}
+    assert len(cisa) == 3 and "https://cisa.gov/p1" in cisa             # cap of 3 tier-1 per host (p2-p4 tie)
+    assert all(picked[u] == TIER_1 for u in cisa)
+    assert picked.get("https://nvd.nist.gov/x") == TIER_2                # tier 2 on a fresh host
+    assert "https://cisa.gov/plain" not in picked and len(picked) == 4   # tier 2 on a host already picked
+    assert all("tier 1: up to 3 per site" in p["reason"] for p in st.picked_leads)
