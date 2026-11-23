@@ -53,7 +53,10 @@ def display_title(title: str | None, url: str, snippet: str | None, domain: str)
     if not is_junk_title(title, domain):
         return fix_glyphs(title)
     first = _first_sentence(snippet or "")
-    if first and not is_junk_title(first, domain):
+    # a sentence, not a fragment: starts with a capital and has at least four words
+    # ('B-Eng', 'January 18, 2023' and 'peace, health and safety...' don't qualify)
+    if (first and not is_junk_title(first, domain) and first[0].isupper()
+            and len(re.findall(r"[A-Za-z]{2,}", first)) >= 4):
         return first
     path = unquote(urlsplit(url or "").path).strip("/")
     return path or url

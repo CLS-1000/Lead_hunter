@@ -171,7 +171,10 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
 
     # 3. Signals.
     signals = []
-    for ld in t1 + t2:
+    signal_rows = [{"headline": headline(ld), "domain": ld["domain"], "score": f"{ld['score']:.1f}",
+                    "reason": " ".join(f"{verification_level(ld)}: {'; '.join(ld['reasons'])}".split())}
+                   for ld in t2]
+    for ld in t1:
         meta = ld["source_meta"]
         prov = [f"{ld['url']} ({ld['domain']}), first seen {ld['first_seen_at']}, seen {ld['hit_count']} times"]
         for ev in ld["evidence"][:4]:
@@ -246,6 +249,7 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
         "bottom_line": bottom,
         "status": status,
         "signals": signals,
+        "signal_rows": signal_rows,
         "discarded": discarded,
         "leads": leads,
         "sources": sorted(sources.values(), key=lambda s: (s["domain"], s["title"])),
@@ -256,15 +260,25 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
 # -------------------------------------------------------------- markdown
 
 
+def _by_topic(rows: list[dict[str, Any]]) -> list[tuple[str, list[dict[str, Any]]]]:
+    """Status rows grouped by topic, in first-seen order, so each topic prints once."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        groups.setdefault(r["topic"], []).append(r)
+    return list(groups.items())
+
+
 def render_markdown(brief: dict[str, Any]) -> str:
     out = ["# NOTITIA CIVICA NEWSROOM", "## WORLD STATE BRIEF", "",
            f"**{brief['edition']}** · As of {brief['as_of']} · Brief ID {brief['brief_id']}", "",
            f"### {brief['title']}", "", "## BOTTOM LINE", "", *[p + "\n" for p in brief["bottom_line"]],
            "## STATUS", ""]
     if brief["status"]:
-        out += ["| Topic | Lead | Tier | Score | Verification | Date |", "|---|---|---|---|---|---|"]
-        out += [f"| {r['topic']} | {r['lead'].replace('|', '/')} | {r['tier']} | {r['score']} | {r['verification']} | {r['date']} |"
-                for r in brief["status"]]
+        for topic, rows in _by_topic(brief["status"]):
+            out += [f"Topic: {topic}", "", "| Lead | Tier | Score | Verification | Date |", "|---|---|---|---|---|"]
+            out += [f"| {r['lead'].replace('|', '/')} | {r['tier']} | {r['score']} | {r['verification']} | {r['date']} |"
+                    for r in rows]
+            out.append("")
     else:
         out.append("No verified or unverified leads.")
     if brief.get("web"):
@@ -277,7 +291,11 @@ def render_markdown(brief: dict[str, Any]) -> str:
         out += [f"### {s['headline']}", "", f"**What happened.** {s['what']}", "", "**Evidence and provenance.**",
                 *[f"- {p}" for p in s["provenance"]], "", f"**Verification level.** {s['verification']} {s['score']}", "",
                 f"**Counter-evidence or resolution.** {s['counter']}", ""]
-    if not brief["signals"]:
+    if brief.get("signal_rows"):
+        out += ["**Unverified (tier 2), one line each.**", ""]
+        out += [f"- {r['headline']} · {r['domain']} · {r['score']} · {r['reason']}" for r in brief["signal_rows"]]
+        out.append("")
+    if not brief["signals"] and not brief.get("signal_rows"):
         out += ["None.", ""]
     out += ["## DISCARDED", "", *([f"- {d}" for d in brief["discarded"]] or ["None."]), "", "## LEADS", ""]
     for i, ld in enumerate(brief["leads"], 1):
@@ -313,7 +331,7 @@ table.section > thead td { padding: 0 0 4pt; }
 table.section.first > thead { display: none; }
 h2 { font-variant: small-caps; letter-spacing: 0.1em; font-size: 13pt; margin: 6pt 0 8pt; padding-top: 5pt;
      border-top: 1px solid #1C1A17; display: inline-block; min-width: 1.4in; }
-.cols { column-count: 3; column-gap: 0.22in; column-rule: 0.5px solid #8a8478; text-align: justify; hyphens: auto;
+.cols { column-count: 3; column-gap: 0.22in; column-rule: 0.5px solid #8a8478; text-align: left; hyphens: manual;
         overflow-wrap: anywhere; }
 .cols p, .cols li, .signal, .lead, .cols .row { break-inside: avoid; page-break-inside: avoid; }
 .cols p { margin: 0 0 6pt; }
@@ -332,6 +350,13 @@ table.status tr { break-inside: avoid; page-break-inside: avoid; }
 .sources { font-size: 9pt; text-align: left; word-break: break-word; }
 .sources p { margin: 0 0 4pt; }
 .later { break-before: page; page-break-before: always; }
+table.section.flow { margin-top: 10pt; }
+.runmask { position: relative; height: 31pt; margin: -31pt -3pt 0; background: #F7F4EC; z-index: 1; }
+.topicline { font-variant: small-caps; font-weight: 700; letter-spacing: 0.04em; margin: 0 0 3pt; }
+.srows { font-size: 9pt; margin-top: 4pt; }
+.srow { margin: 0 0 4pt; break-inside: avoid; page-break-inside: avoid; }
+.srow .sh { font-weight: 700; }
+.srows-h { column-span: all; margin: 0 0 4pt; }
 .webfig { margin: 0 0 8pt; break-inside: avoid; page-break-inside: avoid; }
 .webfig svg { width: 100%; height: auto; max-height: 7.6in; font-family: inherit; fill: #1C1A17; }
 .webnote { font-style: italic; font-size: 9.5pt; margin: 0 0 4pt; }
@@ -369,28 +394,34 @@ def _e(s: Any) -> str:
     return html.escape(str(s), quote=True)
 
 
-def _section(name: str, body: str, *, first: bool = False) -> str:
+def _section(name: str, body: str, *, first: bool = False, flow: bool = False) -> str:
     # The <thead> repeats at the top of every printed page the section spans,
-    # giving each page a running head with its own section name.
-    cls = "section first" if first else "section later"
+    # giving each page a running head with its own section name. A `flow` section
+    # follows the previous one on the same page: its first running head (inline, mid-page)
+    # is covered by a paper-coloured mask, so only the repeats on later pages show.
+    cls = "section first" if first else "section flow" if flow else "section later"
+    mask = '<div class="runmask"></div>' if flow else ""
     return (f'<table class="{cls}"><thead><tr><td><div class="runhead">Notitia Civica Newsroom · '
             f'World State Brief · {_e(name)}</div></td></tr></thead><tbody><tr><td>'
-            f'<h2>{_e(name)}</h2>{body}</td></tr></tbody></table>')
+            f'{mask}<h2>{_e(name)}</h2>{body}</td></tr></tbody></table>')
 
 
 def render_html(brief: dict[str, Any]) -> str:
     parts = []
     bottom = "".join(f"<p>{_e(p)}</p>" for p in brief["bottom_line"])
     if brief["status"]:
-        rows = "".join(
-            f"<tr><td>{_e(r['topic'])}</td><td>{_e(r['lead'])}</td><td>{_e(r['tier'])}</td><td>{_e(r['score'])}</td>"
-            f"<td>{_e(r['verification'])}</td><td>{_e(r['date'])}</td></tr>" for r in brief["status"])
-        status = ('<table class="status"><thead><tr><th>Topic</th><th>Lead</th><th>Tier</th><th>Score</th>'
-                  f'<th>Verification</th><th>Date</th></tr></thead><tbody>{rows}</tbody></table>')
+        status = ""
+        for topic, group in _by_topic(brief["status"]):
+            rows = "".join(
+                f"<tr><td>{_e(r['lead'])}</td><td>{_e(r['tier'])}</td><td>{_e(r['score'])}</td>"
+                f"<td>{_e(r['verification'])}</td><td>{_e(r['date'])}</td></tr>" for r in group)
+            status += (f'<p class="topicline">Topic: {_e(topic)}</p><table class="status"><thead><tr><th>Lead</th>'
+                       f'<th>Tier</th><th>Score</th><th>Verification</th><th>Date</th></tr></thead>'
+                       f'<tbody>{rows}</tbody></table>')
     else:
         status = "<p>No verified or unverified leads.</p>"
     parts.append(_section("Bottom Line", f'<div class="cols">{bottom}</div>', first=True))
-    parts.append(_section("Status", status))
+    parts.append(_section("Status", status, flow=True))
     if brief.get("web"):
         trail = "".join(f'<p class="trail d{min(d, 5)}">{_e(t)}</p>' for d, t in brief["web"]["trail"])
         parts.append(_section(
@@ -406,8 +437,15 @@ def render_html(brief: dict[str, Any]) -> str:
         + "".join(f"<li>{_e(p)}</li>" for p in s["provenance"]) + "</ul>"
         f'<p><span class="label">Verification level.</span> {_e(s["verification"])} {_e(s["score"])}</p>'
         f'<p><span class="label">Counter-evidence or resolution.</span> {_e(s["counter"])}</p></div>'
-        for s in brief["signals"]) or "<p>None.</p>"
-    parts.append(_section("Signals", f'<div class="cols">{sig}</div>'))
+        for s in brief["signals"])
+    rows = "".join(
+        f'<p class="srow"><span class="sh">{_e(r["headline"])}</span> · {_e(r["domain"])} · {_e(r["score"])} · '
+        f'{_e(r["reason"])}</p>' for r in brief.get("signal_rows", []))
+    if rows:
+        rows = f'<p class="label srows-h">Unverified (tier 2), one line each.</p>{rows}'
+    if not sig and not rows:
+        sig = "<p>None.</p>"
+    parts.append(_section("Signals", f'<div class="cols">{sig}</div>' + (f'<div class="cols srows">{rows}</div>' if rows else "")))
 
     disc = "".join(f'<p style="text-align:left">{_e(d)}</p>' for d in brief["discarded"]) or "<p>None.</p>"
     leads = "".join(
