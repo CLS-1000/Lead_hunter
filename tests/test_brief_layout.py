@@ -1,11 +1,10 @@
 """The brief is shorter and readable: compact tier-2 rows, no forced page break, left-aligned
 text, topic shown once, and a Web of Possibilities whose labels can be read in print."""
 
-import math
 import re
 
 from pipeline.models import TIER_1, TIER_2
-from report.render_brief import CSS, build_brief, render_html, render_markdown
+from report.render_brief import build_brief, render_html, render_markdown
 from report.web import LABEL_FONT, MAX_LABELS, PRINT_WIDTH_PT, VIEWBOX, label_box, render_svg
 from tests.conftest import NOW
 from tests.test_brief_content import _data, _ld
@@ -22,18 +21,7 @@ def _brief():
     return build_brief(_data(lds), now=NOW)
 
 
-def test_tier2_signals_are_compact_rows_tier1_keeps_the_card():
-    b = _brief()
-    assert [s["headline"] for s in b["signals"]] == ["Zeta Registry enrolled bill"]
-    rows = b["signal_rows"]
-    assert [r["headline"] for r in rows] == ["Zeta Registry explainer", "Zeta Registry blog"]
-    assert rows[0]["domain"] == "news.example" and rows[0]["score"] == "55.0"
-    assert "\n" not in rows[0]["reason"] and "needs primary" in rows[0]["reason"]
-    page, md = render_html(b), render_markdown(b)
-    assert "should not print in full" not in page and "should not print in full" not in md
-    assert page.count('class="signal"') == 1 and page.count('class="srow"') == 2
-    for r in rows:
-        assert r["headline"] in md and r["reason"] in md
+# tier-2 signals print in full (spec: layout never cuts text): see tests/test_brief_spec.py
 
 
 def test_status_follows_the_bottom_line_without_a_page_break():
@@ -48,8 +36,7 @@ def test_status_keeps_a_running_head_for_its_later_pages():
     assert "World State Brief · Status</div>" in page
 
 
-def test_body_text_is_left_aligned():
-    assert not re.search(r"text-align:\s*justify", CSS)
+# body text is justified per the spec: see tests/test_brief_spec.py
 
 
 def test_status_shows_the_topic_once_above_the_table():

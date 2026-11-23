@@ -223,10 +223,7 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
             r["lead"] += f" ({n} pages)"
     # 3. Signals.
     signals = []
-    signal_rows = [{"headline": headline(ld), "domain": ld["domain"], "score": f"{ld['score']:.1f}",
-                    "reason": " ".join(f"{verification_level(ld)}: {'; '.join(ld['reasons'])}".split())}
-                   for ld in t2]
-    for ld in t1:
+    for ld in t1 + t2:  # layout never cuts text: tier 2 prints in full, only in a more compact style
         meta = ld["source_meta"]
         prov = [f"{ld['url']} ({ld['domain']}), first seen {ld['first_seen_at']}, seen {ld['hit_count']} times"]
         for ev in ld["evidence"][:4]:
@@ -243,6 +240,7 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
             counter.append("No primary record or independent corroboration on file yet.")
         b = ld["breakdown"]
         signals.append({
+            "tier": ld["tier"],
             "headline": headline(ld),
             "what": (f"{_date(ld['published_at'])}: {fix_glyphs(ld['snippet'])}" if ld["snippet"]
                      else _date(ld["published_at"])),
@@ -309,7 +307,6 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
         "bottom_line": bottom,
         "status": status,
         "signals": signals,
-        "signal_rows": signal_rows,
         "discarded": discarded,
         "leads": leads,
         "sources": sorted(sources.values(), key=lambda s: (s["domain"], s["title"])),
@@ -347,15 +344,14 @@ def render_markdown(brief: dict[str, Any]) -> str:
                 "The HTML brief draws this as a diagram.", ""]
         out += [f"{'  ' * d}- {txt}" for d, txt in brief["web"]["trail"]]
     out += ["", "## SIGNALS", ""]
-    for s in brief["signals"]:
+    first_t2 = next((i for i, x in enumerate(brief["signals"]) if x.get("tier") != TIER_1), None)
+    for i, s in enumerate(brief["signals"]):
+        if i == first_t2:
+            out += ["**Unverified (tier 2).**", ""]
         out += [f"### {s['headline']}", "", f"**What happened.** {s['what']}", "", "**Evidence and provenance.**",
                 *[f"- {p}" for p in s["provenance"]], "", f"**Verification level.** {s['verification']} {s['score']}", "",
                 f"**Counter-evidence or resolution.** {s['counter']}", ""]
-    if brief.get("signal_rows"):
-        out += ["**Unverified (tier 2), one line each.**", ""]
-        out += [f"- {r['headline']} · {r['domain']} · {r['score']} · {r['reason']}" for r in brief["signal_rows"]]
-        out.append("")
-    if not brief["signals"] and not brief.get("signal_rows"):
+    if not brief["signals"]:
         out += ["None.", ""]
     out += ["## DISCARDED", "", *([f"- {d}" for d in brief["discarded"]] or ["None."]), "", "## LEADS", ""]
     for i, ld in enumerate(brief["leads"], 1):
@@ -391,7 +387,7 @@ table.section > thead td { padding: 0 0 4pt; }
 table.section.first > thead { display: none; }
 h2 { font-variant: small-caps; letter-spacing: 0.1em; font-size: 13pt; margin: 6pt 0 8pt; padding-top: 5pt;
      border-top: 1px solid #1C1A17; display: inline-block; min-width: 1.4in; }
-.cols { column-count: 3; column-gap: 0.22in; column-rule: 0.5px solid #8a8478; text-align: left; hyphens: manual;
+.cols { column-count: 3; column-gap: 0.22in; column-rule: 0.5px solid #8a8478; text-align: justify; hyphens: auto;
         overflow-wrap: anywhere; }
 .cols p, .cols li, .signal, .lead, .cols .row { break-inside: avoid; page-break-inside: avoid; }
 .cols p { margin: 0 0 6pt; }
@@ -405,7 +401,7 @@ h2 { font-variant: small-caps; letter-spacing: 0.1em; font-size: 13pt; margin: 6
             overflow-wrap: anywhere; max-width: 100%; box-sizing: border-box; }
 table.status { width: 100%; border-collapse: collapse; font-size: 9pt; margin-bottom: 6pt; }
 table.status th { font-variant: small-caps; text-align: left; border-bottom: 1px solid #1C1A17; padding: 3pt 4pt; }
-table.status td { border-bottom: 0.5px solid #b9b2a4; padding: 3pt 4pt; vertical-align: top; }
+table.status td { border-bottom: 0.5px solid #b9b2a4; padding: 3pt 4pt; vertical-align: top; text-align: left; }
 table.status tr { break-inside: avoid; page-break-inside: avoid; }
 .sources { font-size: 9pt; text-align: left; word-break: break-word; }
 .sources p { margin: 0 0 4pt; }
@@ -413,10 +409,11 @@ table.status tr { break-inside: avoid; page-break-inside: avoid; }
 table.section.flow { margin-top: 10pt; }
 .runmask { position: relative; height: 31pt; margin: -31pt -3pt 0; background: #F7F4EC; z-index: 1; }
 .topicline { font-variant: small-caps; font-weight: 700; letter-spacing: 0.04em; margin: 0 0 3pt; }
-.srows { font-size: 9pt; margin-top: 4pt; }
-.srow { margin: 0 0 4pt; break-inside: avoid; page-break-inside: avoid; }
-.srow .sh { font-weight: 700; }
-.srows-h { column-span: all; margin: 0 0 4pt; }
+.t2-head { margin: 8pt 0 6pt; }
+.signal.t2 { font-size: 9pt; line-height: 1.32; margin: 0 0 7pt; padding-bottom: 4pt; }
+.signal.t2 h3 { font-size: 10pt; margin: 0 0 2pt; }
+.signal.t2 p { margin: 0 0 3pt; }
+.signal.t2 ul { font-size: 8pt; margin: 1pt 0 2pt 10pt; }
 .webfig { margin: 0 0 8pt; break-inside: avoid; page-break-inside: avoid; }
 .webfig svg { width: 100%; height: auto; max-height: 7.6in; font-family: inherit; fill: #1C1A17; }
 .webnote { font-style: italic; font-size: 9.5pt; margin: 0 0 4pt; }
@@ -427,7 +424,7 @@ table.section.flow { margin-top: 10pt; }
 .trail.d5 { padding-left: 40pt; }
 footer { margin-top: 12pt; font-size: 8pt; text-align: center; border-top: 1px solid #1C1A17; padding-top: 4pt; }
 @media screen and (max-width: 900px) { .cols { column-count: 2; } }
-@media screen and (max-width: 560px) { .cols { column-count: 1; text-align: left; } }
+@media screen and (max-width: 560px) { .cols { column-count: 2; column-gap: 0.15in; } }
 @media print { .sheet { padding: 0; max-width: none; } }
 """
 
@@ -490,22 +487,22 @@ def render_html(brief: dict[str, Any]) -> str:
             f'<figure class="webfig">{brief["web"]["svg"]}</figure><h2>The Trail</h2>'
             f'<div class="cols trailcols">{trail}</div>'))
 
-    sig = "".join(
-        f'<div class="signal"><h3>{_e(s["headline"])}</h3>'
-        f'<p><span class="label">What happened.</span> {_e(s["what"])}</p>'
-        f'<p><span class="label">Evidence and provenance.</span></p><ul>'
-        + "".join(f"<li>{_e(p)}</li>" for p in s["provenance"]) + "</ul>"
-        f'<p><span class="label">Verification level.</span> {_e(s["verification"])} {_e(s["score"])}</p>'
-        f'<p><span class="label">Counter-evidence or resolution.</span> {_e(s["counter"])}</p></div>'
-        for s in brief["signals"])
-    rows = "".join(
-        f'<p class="srow"><span class="sh">{_e(r["headline"])}</span> · {_e(r["domain"])} · {_e(r["score"])} · '
-        f'{_e(r["reason"])}</p>' for r in brief.get("signal_rows", []))
-    if rows:
-        rows = f'<p class="label srows-h">Unverified (tier 2), one line each.</p>{rows}'
-    if not sig and not rows:
-        sig = "<p>None.</p>"
-    parts.append(_section("Signals", f'<div class="cols">{sig}</div>' + (f'<div class="cols srows">{rows}</div>' if rows else "")))
+    def card(sg: dict[str, Any]) -> str:
+        cls = "t1" if sg["tier"] == TIER_1 else "t2"
+        return (f'<div class="signal {cls}"><h3>{_e(sg["headline"])}</h3>'
+                f'<p><span class="label">What happened.</span> {_e(sg["what"])}</p>'
+                f'<p><span class="label">Evidence and provenance.</span></p><ul>'
+                + "".join(f"<li>{_e(x)}</li>" for x in sg["provenance"]) + "</ul>"
+                f'<p><span class="label">Verification level.</span> {_e(sg["verification"])} {_e(sg["score"])}</p>'
+                f'<p><span class="label">Counter-evidence or resolution.</span> {_e(sg["counter"])}</p></div>')
+
+    t1_cards = "".join(card(sg) for sg in brief["signals"] if sg["tier"] == TIER_1)
+    t2_cards = "".join(card(sg) for sg in brief["signals"] if sg["tier"] != TIER_1)
+    body = f'<div class="cols">{t1_cards}</div>' if t1_cards else ""
+    if t2_cards:
+        body += ('<p class="label t2-head">Unverified (tier 2).</p>'
+                 f'<div class="cols">{t2_cards}</div>')
+    parts.append(_section("Signals", body or "<p>None.</p>"))
 
     disc = "".join(f'<p style="text-align:left">{_e(d)}</p>' for d in brief["discarded"]) or "<p>None.</p>"
     leads = "".join(
