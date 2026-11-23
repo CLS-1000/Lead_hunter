@@ -76,11 +76,34 @@ def find_dates(text: str) -> list[str]:
     return sorted(found)
 
 
+# Spelled-out and dotted bill forms, folded into the us_state_bill abbreviations:
+# "House Bill 2052" / "H.B. 2052" -> HB 2052, "Senate Joint Resolution 5" / "S.J.R. 5" -> SJR 5.
+_BILL_KINDS = {("house", "bill"): "HB", ("senate", "bill"): "SB",
+               ("house", "joint resolution"): "HJR", ("senate", "joint resolution"): "SJR",
+               ("house", "concurrent resolution"): "HCR", ("senate", "concurrent resolution"): "SCR"}
+BILL_LONG_RE = re.compile(r"\b(House|Senate)\s+(Bill|Joint\s+Resolution|Concurrent\s+Resolution)\s+"
+                          r"(?:No\.?\s*)?(\d{1,5})\b", re.IGNORECASE)
+BILL_DOTTED_RE = re.compile(r"\b([HS])\.\s?(B|J\.\s?R|C\.\s?R)\.?\s?(\d{1,5})\b")
+
+
+def bill_mentions(text: str) -> list[str]:
+    """Spelled-out / dotted bill mentions in `text`, as abbreviations ('HB 2052')."""
+    out = []
+    for m in BILL_LONG_RE.finditer(text):
+        kind = _BILL_KINDS[(m.group(1).casefold(), " ".join(m.group(2).casefold().split()))]
+        out.append(f"{kind} {int(m.group(3))}")
+    for m in BILL_DOTTED_RE.finditer(text):
+        out.append(f"{m.group(1)}{m.group(2).replace('.', '').replace(' ', '')} {int(m.group(3))}")
+    return out
+
+
 def find_identifiers(text: str, patterns: dict[str, str]) -> list[tuple[str, str]]:
     out: set[tuple[str, str]] = set()
     for kind, pat in patterns.items():
         for m in re.finditer(pat, text, flags=re.I if kind == "cve" else 0):
             out.add((kind, normalize_identifier(m.group(0))))
+    if "us_state_bill" in patterns:
+        out |= {("us_state_bill", b) for b in bill_mentions(text)}
     return sorted(out)
 
 
@@ -91,6 +114,8 @@ def candidate_entities(body: str, patterns: dict[str, str], exclude_folded: set[
     masked = body
     for pat in patterns.values():
         masked = re.sub(pat, " | ", masked)
+    if "us_state_bill" in patterns:  # "House Bill 2052" is an identifier, not a name
+        masked = BILL_DOTTED_RE.sub(" | ", BILL_LONG_RE.sub(" | ", masked))
     out: list[str] = []
     for chunk in re.split(r"[.;:!?|\n()\[\],\"]+", masked):
         for m in CAP_SEQ_RE.finditer(chunk):
