@@ -286,3 +286,37 @@ def test_tier1_leads_share_a_host_up_to_three_tier2_keeps_one_per_site(cfg, stor
     assert picked.get("https://nvd.nist.gov/x") == TIER_2                # tier 2 on a fresh host
     assert "https://cisa.gov/plain" not in picked and len(picked) == 4   # tier 2 on a host already picked
     assert all("tier 1: up to 3 per site" in p["reason"] for p in st.picked_leads)
+
+
+
+# --- legal boilerplate never becomes a clue ----------------------------------------------------
+
+def test_legal_boilerplate_is_never_a_clue_name(cfg, store, client):
+    inv = Investigation(cfg, store, client, "Oregon data broker registry", now=NOW)
+    for v in ("AN ACT", "An Act", "BE IT ENACTED", "Be It Enacted By", "ENROLLED", "Enrolled Senate",
+              "SECTION", "Section Two", "EFFECTIVE DATE", "Effective Date Of", "Relating To", "Declaring An Emergency",
+              "Legislative Assembly", "Sponsored By"):
+        assert inv._is_boilerplate(v), v
+    for v in ("Marlow Systems", "Data Axle", "Sectional Sofa Co"):
+        assert not inv._is_boilerplate(v), v
+
+
+class BoilerplateBackend:
+    """Two session-law pages full of boilerplate, both also naming Marlow Systems."""
+    name = "boilerplate"
+
+    def search(self, query):
+        if "zeta registry" not in query.text.casefold():
+            return []
+        return [{"url": f"https://cisa.gov/law{i}", "title": f"Zeta Registry law {i}", "published_at": None,
+                 "snippet": f"Zeta Registry {i}. AN ACT. BE IT ENACTED BY THE People. EFFECTIVE DATE July. "
+                            f"Enrolled Senate copy. Section Two applies. Marlow Systems filed."} for i in "ab"]
+
+
+def test_boilerplate_names_are_never_searched_as_clues(cfg, store):
+    from collectors.search_client import SearchClient
+    client = SearchClient(BoilerplateBackend(), rate_limit_per_sec=0, sleep=lambda s: None)
+    inv, st = run_inv(cfg, store, client, topic="Zeta Registry", clues_per_lead=20)
+    terms = {c["term"] for c in st.clues}
+    assert "Marlow Systems" in terms
+    assert not [t for t in terms if inv._is_boilerplate(t)], terms

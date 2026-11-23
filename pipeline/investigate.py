@@ -46,6 +46,14 @@ DEFAULT_CLUE_STOP_PHRASES = (
     "Subscribe Now", "Download Now", "Apply Now", "Join Now", "Shop Now", "Check Out", "Go Back", "Skip To",
     "Read Full", "Learn How", "Get Help", "Search Results",
 )
+# Legal boilerplate from bills, session laws and rules. Matched anywhere in a name at word
+# boundaries ("BE IT ENACTED BY THE", "Enrolled Senate"), not only as the whole name.
+DEFAULT_CLUE_BOILERPLATE = (
+    "an act", "be it enacted", "enrolled", "engrossed", "section", "effective date", "relating to",
+    "declaring an emergency", "emergency clause", "legislative assembly", "regular session", "special session",
+    "sponsored by", "introduced by", "be it resolved", "whereas", "now therefore", "printed pursuant",
+    "fiscal impact", "revenue impact", "measure summary",
+)
 DEFAULT_PATHS = {
     "primary": '"{term}" (site:.gov OR filetype:pdf)',
     "primary_bill": '"{term}" {state} (site:.gov OR filetype:pdf)',  # bill clue when the topic names a state
@@ -166,6 +174,8 @@ class Investigation:
         self.clues_per_lead = clues_per_lead or int(icfg.get("clues_per_lead", 3))
         self.pick_clues_n = pick_clues or int(icfg.get("pick_clues", 3))
         self.clue_stop = {_fold(x) for x in icfg.get("clue_stop_phrases", DEFAULT_CLUE_STOP_PHRASES)}
+        self.clue_boilerplate = [re.compile(r"(?<![0-9a-z])" + re.escape(_fold(x)) + r"(?![0-9a-z])")
+                                 for x in icfg.get("clue_boilerplate", DEFAULT_CLUE_BOILERPLATE)]
         self.min_clue_carriers = int(icfg.get("min_clue_carriers", 2))
         self.paths = {**DEFAULT_PATHS, **(icfg.get("paths") or {})}
         id_patterns = cfg.get("extract", {}).get("identifier_patterns") or DEFAULT_ID_PATTERNS
@@ -303,7 +313,8 @@ class Investigation:
                     continue
                 if kind == "domain" and value == row["domain"]:
                     continue  # the lead's own site isn't a clue; sites it *mentions* are
-                if kind == "entity" and (_fold(value) in self.clue_stop or self._only_topic_words(value) or
+                if kind == "entity" and (_fold(value) in self.clue_stop or self._is_boilerplate(value) or
+                                         self._only_topic_words(value) or
                                          self._usable_carriers(value) < self.min_clue_carriers):
                     continue  # generic verb phrase, just the topic's own words, or named by one usable lead
                 taken.add(key)
@@ -315,6 +326,10 @@ class Investigation:
                 if n >= self.clues_per_lead:
                     break
         return out
+
+    def _is_boilerplate(self, name: str) -> bool:
+        folded = _fold(name)
+        return any(p.search(folded) for p in self.clue_boilerplate)
 
     def _only_topic_words(self, name: str) -> bool:
         """'Data Brokers' for the topic 'Oregon data broker registry': every significant word of the
