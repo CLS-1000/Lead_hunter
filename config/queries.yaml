@@ -120,6 +120,7 @@ extract:
     federal_case: '\b\d{1,2}:\d{2}-(?:cv|cr|mj|bk)-\d{3,6}\b'
     us_state_bill: '\b(?:HB|SB|HJR|SJR|HCR|SCR)\s?\d{1,5}\b'
   max_candidate_entities: 15
+  code_citations: [or]   # state code citations as identifiers (OAR 441-840, ORS 646A.593); see pipeline/code_citations.py
 
 credibility:
   default: 0.30
@@ -172,6 +173,7 @@ investigate:
   pick_clues: 3        # how many clues get the two search paths
   min_clue_carriers: 2 # a name clue must appear in at least this many usable (tier 1/2) leads
   # clue_stop_phrases: [...]   # generic verb phrases never used as clues; default list in pipeline/investigate.py
+  # clue_boilerplate: [...]    # legal boilerplate (AN ACT, BE IT ENACTED, Section...) skipped anywhere in a name
   paths:               # round 3 templates; {term} = clue, {topic} = your topic
     primary: '"{term}" (site:.gov OR filetype:pdf)'
     primary_bill: '"{term}" {state} (site:.gov OR filetype:pdf)'   # bill clue, topic names a US state

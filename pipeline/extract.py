@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 
+from pipeline.bills import qualify_identifiers
 from pipeline.canonical import (
     canonical_hash,
     content_hash,
@@ -15,7 +16,7 @@ from pipeline.canonical import (
     normalize_identifier,
     normalize_url,
 )
-from pipeline.bills import qualify_identifiers
+from pipeline.code_citations import find_citations, mask_citations
 from pipeline.models import Extracted, Lead, RawRecord
 
 DEFAULT_ID_PATTERNS = {
@@ -108,7 +109,8 @@ def find_identifiers(text: str, patterns: dict[str, str]) -> list[tuple[str, str
     return sorted(out)
 
 
-def candidate_entities(body: str, patterns: dict[str, str], exclude_folded: set[str]) -> list[str]:
+def candidate_entities(body: str, patterns: dict[str, str], exclude_folded: set[str],
+                       citations: tuple[str, ...] | list[str] = ("or",)) -> list[str]:
     """Capitalized 2-4 word phrases from prose (not titles: Title Case is noise).
     Identifiers are masked first so 'HB 9999' doesn't glue onto neighbours, and
     sentences/lines are split so phrases never span a boundary."""
@@ -117,6 +119,7 @@ def candidate_entities(body: str, patterns: dict[str, str], exclude_folded: set[
         masked = re.sub(pat, " | ", masked)
     if "us_state_bill" in patterns:  # "House Bill 2052" is an identifier, not a name
         masked = BILL_DOTTED_RE.sub(" | ", BILL_LONG_RE.sub(" | ", masked))
+    masked = mask_citations(masked, citations)  # "OAR 441-840" is an identifier, not part of a name
     out: list[str] = []
     for chunk in re.split(r"[.;:!?|\n()\[\],\"]+", masked):
         for m in CAP_SEQ_RE.finditer(chunk):
@@ -143,7 +146,8 @@ def extract_signals(text: str, topic: dict[str, Any], cfg: dict[str, Any], sourc
     keywords = sorted({k for k in topic.get("keywords", []) if k.casefold() in folded})
     matched_folded = {m.casefold() for m in matched}
 
-    candidates = candidate_entities(body if body is not None else text, patterns, matched_folded)
+    jurisdictions = ecfg.get("code_citations", ["or"])
+    candidates = candidate_entities(body if body is not None else text, patterns, matched_folded, jurisdictions)
     candidates = candidates[: int(ecfg.get("max_candidate_entities", 15))]
 
     urls = sorted({normalize_url(u.rstrip(".,;:")) for u in URL_RE.findall(text)} - {""})
@@ -153,7 +157,8 @@ def extract_signals(text: str, topic: dict[str, Any], cfg: dict[str, Any], sourc
         entities_matched=tuple(matched),
         entities_candidate=tuple(candidates),
         # bills carry state + session when the hit shows them ("OR HB 4017 (2016)"), see pipeline.bills
-        identifiers=tuple(qualify_identifiers(find_identifiers(text, patterns), text, source_url)),
+        identifiers=tuple(sorted(set(qualify_identifiers(find_identifiers(text, patterns), text, source_url))
+                                 | set(find_citations(text, jurisdictions)))),
         domains=tuple(domains),
         urls=tuple(urls),
         dates=tuple(find_dates(text)),

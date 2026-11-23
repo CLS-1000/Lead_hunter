@@ -114,11 +114,22 @@ There's no config to edit: the topic itself becomes the watchlist entry. A resul
 - **State:** taken from the host (`oregonlegislature.gov`, `*.or.us`), or from the text when it names exactly one state.
 - **Matching:** the same number with two different known sessions is two different bills. A clue `OR HB 4017 (2022)` doesn't match a 2016 page about another HB 4017. A bill clue is searched with its session year: `"HB 4017" Oregon 2022`.
 
+**Code citations:** Oregon Administrative Rules and Oregon Revised Statutes are identifiers too, normalized like bills:
+- **Rules:** `OAR 441-840` (a division) and `OAR 441-840-0010` (a rule). Also read from `Or. Admin. R./Code`, and from "Chapter 441, Division 840".
+- **Statutes:** `ORS 646A.593`.
+- **What's ignored:** a bare rule number without its prefix (it looks like an Oregon phone number) and a "Division 840" with no chapter next to it.
+
+The jurisdictions are listed in `extract.code_citations`, default `[or]`. Patterns live per jurisdiction in `pipeline/code_citations.py`, so another state's code is one more entry. A citation clue matches a hit by its normalized form, however the hit hyphenates it.
+
 **Bill numbers:** every state has an HB 4017. When the topic names a US state, bill clues are searched with the state (`"HB 4017" Oregon`), and a hit that's on-target only through a bill number must show the state: in its text, its URL (`oregonlegislature.gov`) or as a state host (`*.or.us`).
 
-**Clue filter:** a name clue is skipped when it's made only of the topic's own words (`Data Brokers` for an Oregon data broker topic, since every significant word starts with a topic word), when it's a generic page verb (`Opt Out`, `Look Up`, `Sign Up`, `Learn More`, `Read More` and similar; `investigate.clue_stop_phrases`), or when fewer than `investigate.min_clue_carriers` (2) usable leads mention it.
+**Clue filter:** a name clue is skipped when it's made only of the topic's own words (`Data Brokers` for an Oregon data broker topic, since every significant word starts with a topic word), when it's a generic page verb (`Opt Out`, `Look Up`, `Sign Up`, `Learn More`, `Read More` and similar; `investigate.clue_stop_phrases`), or when fewer than `investigate.min_clue_carriers` (2) usable leads mention it. Names containing legal boilerplate (`AN ACT`, `BE IT ENACTED`, `Enrolled`, `Section`, `Effective Date`, `Relating To` and similar, set in `investigate.clue_boilerplate`) are skipped too, wherever the phrase appears in the name.
 
-**Picks:** every pick is a fixed rule written to the ledger with its reason. A clue with nothing behind it is not followed. Each pick round limits leads per site. A tier-2 lead or finding is only picked from a site nothing has been picked from yet. Tier-1 (verified) leads can share a site, up to 3 per host, because a document repository like OLIS keeps every bill's papers under one host. A clue stands on its best finding that the same limits allow.
+**Picks:** every pick is a fixed rule written to the ledger with its reason. A clue with nothing behind it is not followed. Each pick round fills its picks in this order:
+1. **Tier 1 first,** round-robin by site: every site's first tier-1 pick comes before any site's second, up to 3 per host, by score within each pass. A document repository like OLIS keeps every bill's papers under one host, so verified documents may share it, but a second tier-1 site still gets its turn.
+2. **Then tier 2,** only if picks remain: one per site, by score, and only from sites with no pick yet.
+
+A tier-2 lead is never picked while a tier-1 lead the per-host cap still allows is unpicked. A clue stands on its best finding under the same order.
 
 **Cost warning:** before a live run (any backend except the fixture), investigate prints a request plan. It gives the exact round-1 query count and how many of those the search cache already holds, plus a ceiling for rounds 2–3 (`pick_leads × clues_per_lead` clues and `pick_clues × 2` paths). Which round 2–3 requests the cache will answer depends on round 1, so it can't be known in advance. Retries can add up to `max_retries` per request.
 

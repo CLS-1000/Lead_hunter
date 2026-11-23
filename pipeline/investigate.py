@@ -26,6 +26,7 @@ from typing import Any
 from collectors.search_client import SearchClient
 from pipeline.bills import compatible, parse_bill, qualify_identifiers, session_year
 from pipeline.canonical import normalize_identifier, short_id
+from pipeline.code_citations import find_citations
 from pipeline.config import build_watchlist_queries
 from pipeline.extract import DEFAULT_ID_PATTERNS, find_identifiers
 from pipeline.models import TIER_1, TIER_2, Query
@@ -46,6 +47,14 @@ DEFAULT_CLUE_STOP_PHRASES = (
     "Subscribe Now", "Download Now", "Apply Now", "Join Now", "Shop Now", "Check Out", "Go Back", "Skip To",
     "Read Full", "Learn How", "Get Help", "Search Results",
 )
+# Legal boilerplate from bills, session laws and rules. Matched anywhere in a name at word
+# boundaries ("BE IT ENACTED BY THE", "Enrolled Senate"), not only as the whole name.
+DEFAULT_CLUE_BOILERPLATE = (
+    "an act", "be it enacted", "enrolled", "engrossed", "section", "effective date", "relating to",
+    "declaring an emergency", "emergency clause", "legislative assembly", "regular session", "special session",
+    "sponsored by", "introduced by", "be it resolved", "whereas", "now therefore", "printed pursuant",
+    "fiscal impact", "revenue impact", "measure summary",
+)
 DEFAULT_PATHS = {
     "primary": '"{term}" (site:.gov OR filetype:pdf)',
     "primary_bill": '"{term}" {state} (site:.gov OR filetype:pdf)',  # bill clue when the topic names a state
@@ -61,14 +70,40 @@ def site_key(row: Any) -> str:
 
 
 TIER1_PER_SITE = 3
-SITE_RULE = f"tier 1: up to {TIER1_PER_SITE} per site, tier 2: one per site"
+SITE_RULE = f"tier 1 first, round-robin by site, up to {TIER1_PER_SITE} per site; then tier 2, one per site"
 
 
-def site_allows(picked_per_site: dict[str, int], row: Any) -> bool:
-    """Tier-1 (verified) leads may share a host up to TIER1_PER_SITE picks: a document repository
-    like OLIS keeps every bill's papers under one host. Tier 2 only on a host not picked yet."""
-    n = picked_per_site.get(site_key(row), 0)
-    return n < TIER1_PER_SITE if row["tier"] == TIER_1 else n == 0
+def tier_first_round_robin(items: list[Any], limit: int, candidates) -> list[tuple[Any, Any]]:
+    """Pick up to `limit` items, each standing on one candidate lead (`candidates(item)`, best first).
+    1. Tier 1 first, round-robin by site: every site's first tier-1 pick before any site's second,
+       up to TIER1_PER_SITE per site; within a pass, in the items' own (score) order.
+    2. Only if picks remain: tier 2, one per site, on sites with no pick yet, in order.
+    So a tier-2 lead is never picked while an unpicked tier-1 lead is still allowed."""
+    sites: dict[str, int] = {}
+    out: list[tuple[Any, Any]] = []
+    used: set[int] = set()
+    for n in range(TIER1_PER_SITE):
+        for i, item in enumerate(items):
+            if len(out) >= limit:
+                return out
+            if i in used:
+                continue
+            lead = next((c for c in candidates(item) if c["tier"] == TIER_1 and sites.get(site_key(c), 0) == n), None)
+            if lead is not None:
+                used.add(i)
+                sites[site_key(lead)] = n + 1
+                out.append((item, lead))
+    for i, item in enumerate(items):
+        if len(out) >= limit:
+            break
+        if i in used:
+            continue
+        lead = next((c for c in candidates(item) if c["tier"] != TIER_1 and site_key(c) not in sites), None)
+        if lead is not None:
+            used.add(i)
+            sites[site_key(lead)] = 1
+            out.append((item, lead))
+    return out
 
 
 def _fold(phrase: str) -> str:
@@ -112,6 +147,7 @@ def topic_from_text(text: str, cfg: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("topic is empty")
     patterns = cfg.get("extract", {}).get("identifier_patterns") or DEFAULT_ID_PATTERNS
     idents = [v for _, v in qualify_identifiers(find_identifiers(text, patterns), text)]
+    idents += [v for _, v in find_citations(text, cfg.get("extract", {}).get("code_citations", ["or"]))]
     words = []
     for w in WORD_RE.findall(text):
         if _significant(w) and w not in words:
@@ -166,6 +202,8 @@ class Investigation:
         self.clues_per_lead = clues_per_lead or int(icfg.get("clues_per_lead", 3))
         self.pick_clues_n = pick_clues or int(icfg.get("pick_clues", 3))
         self.clue_stop = {_fold(x) for x in icfg.get("clue_stop_phrases", DEFAULT_CLUE_STOP_PHRASES)}
+        self.clue_boilerplate = [re.compile(r"(?<![0-9a-z])" + re.escape(_fold(x)) + r"(?![0-9a-z])")
+                                 for x in icfg.get("clue_boilerplate", DEFAULT_CLUE_BOILERPLATE)]
         self.min_clue_carriers = int(icfg.get("min_clue_carriers", 2))
         self.paths = {**DEFAULT_PATHS, **(icfg.get("paths") or {})}
         id_patterns = cfg.get("extract", {}).get("identifier_patterns") or DEFAULT_ID_PATTERNS
@@ -260,13 +298,8 @@ class Investigation:
                 if row["tier"] in TIER_ORDER and row["lead_id"] not in followed]
         rows.sort(key=lambda x: (TIER_ORDER[x["tier"]], -x["score"], x["hop"], x["lead_id"]))
         picked: list[dict[str, Any]] = []
-        sites: dict[str, int] = {}
-        for row in rows:  # one site can't fill the round; verified documents can share one
-            if len(picked) >= self.pick_leads_n:
-                break
-            if not site_allows(sites, row):
-                continue
-            sites[site_key(row)] = sites.get(site_key(row), 0) + 1
+        order = tier_first_round_robin(rows, self.pick_leads_n, lambda row: [row])
+        for row, _ in order:
             rank = len(picked) + 1
             reason = (f"#{rank} of {len(rows)} usable leads not yet followed ({SITE_RULE}): {row['tier']}, "
                       f"score {row['score']:.1f}" + (f", found at hop {row['hop']}" if row["hop"] else ""))
@@ -303,7 +336,8 @@ class Investigation:
                     continue
                 if kind == "domain" and value == row["domain"]:
                     continue  # the lead's own site isn't a clue; sites it *mentions* are
-                if kind == "entity" and (_fold(value) in self.clue_stop or self._only_topic_words(value) or
+                if kind == "entity" and (_fold(value) in self.clue_stop or self._is_boilerplate(value) or
+                                         self._only_topic_words(value) or
                                          self._usable_carriers(value) < self.min_clue_carriers):
                     continue  # generic verb phrase, just the topic's own words, or named by one usable lead
                 taken.add(key)
@@ -315,6 +349,10 @@ class Investigation:
                 if n >= self.clues_per_lead:
                     break
         return out
+
+    def _is_boilerplate(self, name: str) -> bool:
+        folded = _fold(name)
+        return any(p.search(folded) for p in self.clue_boilerplate)
 
     def _only_topic_words(self, name: str) -> bool:
         """'Data Brokers' for the topic 'Oregon data broker registry': every significant word of the
@@ -379,15 +417,11 @@ class Investigation:
             scored.append((0 if new else 1, TIER_ORDER[best["tier"]], -best["score"], order, q, ranked, len(new)))
         scored.sort(key=lambda x: x[:4])
         picked: list[dict[str, Any]] = []
-        sites: dict[str, int] = {}
-        for *_, q, ranked, n_new in scored:
-            if len(picked) >= self.pick_clues_n:
-                break
-            # one lead per site: a clue stands on its best finding from a site no earlier pick used
-            best = next((r for r in ranked if site_allows(sites, r)), None)
-            if best is None:
-                continue  # everything it found is on sites already picked; not followed
-            sites[site_key(best)] = sites.get(site_key(best), 0) + 1
+        # A clue stands on one finding: its best tier-1 finding while tier-1 picks are being made,
+        # else its best tier-2 one (new findings first within each, as ranked).
+        items = [(q, ranked, n_new) for *_, q, ranked, n_new in scored]
+        order = tier_first_round_robin(items, self.pick_clues_n, lambda it: it[1])
+        for (q, _, n_new), best in order:
             rank = len(picked) + 1
             reason = (f"#{rank} of {len(scored)} clues with usable evidence (of {len(clue_qs)} searched): "
                       f"{n_new} new finding(s), best {best['tier']} at score {best['score']:.1f} "

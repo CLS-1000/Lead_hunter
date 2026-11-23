@@ -105,12 +105,14 @@ def is_on_target(lead: Lead, topic: dict[str, Any], extra_terms: tuple[str, ...]
         return stated or not parse_bill(term)
 
     hit_bills = [v for k, v in lead.extracted.identifiers if k == "us_state_bill"]
+    hit_ids = {v.casefold() for _, v in lead.extracted.identifiers}
 
     def mentioned(term: str) -> bool:
-        # bills by identity (state + session + number must not conflict), everything else as text
+        # bills by identity (state + session + number must not conflict); other identifiers by their
+        # normalized form (OAR 441-840 however it's hyphenated); anything else as text
         if parse_bill(term):
             return any(compatible(term, b) for b in hit_bills)
-        return term.casefold() in text
+        return term.casefold() in hit_ids or term.casefold() in text
 
     topic_ids = [t for t in topic.get("identifiers", []) if t]
     if any(mentioned(t) and counts(t) for t in topic_ids) or any(
