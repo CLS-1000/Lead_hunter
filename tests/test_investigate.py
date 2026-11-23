@@ -137,3 +137,39 @@ def test_official_search_keeps_quoted_phrases_and_multi_word_states(cfg):
 def test_quotes_in_topic_only_group_words(cfg):
     a, b = topic_from_text("Oregon data broker registry", cfg), topic_from_text('Oregon "data broker" registry', cfg)
     assert a["id"] == b["id"] and a["entities"] == b["entities"] and a["all_words"] == b["all_words"]
+
+
+# --- fix 5: clue filter -----------------------------------------------------------------
+
+class TinyBackend:
+    """Two on-target .gov pages for round 1; nothing for anything else."""
+    name = "tiny"
+    PAGES = [
+        {"url": "https://cisa.gov/a", "title": "Zeta Registry notice", "published_at": None,
+         "snippet": "Zeta Registry update. Opt Out of mailings. Marlow Systems filed HB 12. Quill Partners also."},
+        {"url": "https://cisa.gov/b", "title": "Zeta Registry filing", "published_at": None,
+         "snippet": "Zeta Registry again. Opt Out here. Marlow Systems filed a second time."},
+    ]
+
+    def search(self, query):
+        return [dict(p) for p in self.PAGES] if "zeta registry" in query.text.casefold() else []
+
+
+def test_clue_filter_drops_stop_phrases_and_single_carrier_names(cfg, store):
+    from collectors.search_client import SearchClient
+    client = SearchClient(TinyBackend(), rate_limit_per_sec=0, sleep=lambda s: None)
+    _, st = run_inv(cfg, store, client, topic="Zeta Registry", clues_per_lead=10)
+    terms = {c["term"] for c in st.clues}
+    assert "Marlow Systems" in terms     # named in 2 usable leads
+    assert "Quill Partners" not in terms  # named in only 1
+    assert "Opt Out" not in terms         # in 2 leads, but a stop phrase
+    assert "HB 12" in terms               # identifiers aren't subject to the name filter
+
+
+def test_clue_filter_is_configurable(cfg, store):
+    from collectors.search_client import SearchClient
+    cfg["investigate"]["min_clue_carriers"] = 1
+    cfg["investigate"]["clue_stop_phrases"] = []
+    client = SearchClient(TinyBackend(), rate_limit_per_sec=0, sleep=lambda s: None)
+    _, st = run_inv(cfg, store, client, topic="Zeta Registry", clues_per_lead=10)
+    assert {"Quill Partners", "Opt Out"} <= {c["term"] for c in st.clues}

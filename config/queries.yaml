@@ -165,6 +165,8 @@ investigate:
   pick_leads: 3        # round 1 -> how many leads to follow
   clues_per_lead: 3    # round 2 -> clues taken from each picked lead
   pick_clues: 3        # how many clues get the two search paths
+  min_clue_carriers: 2 # a name clue must appear in at least this many usable (tier 1/2) leads
+  # clue_stop_phrases: [...]   # generic verb phrases never used as clues; default list in pipeline/investigate.py
   paths:               # round 3 templates; {term} = clue, {topic} = your topic
     primary: '"{term}" (site:.gov OR filetype:pdf)'
     primary_bill: '"{term}" {state} (site:.gov OR filetype:pdf)'   # bill clue, topic names a US state

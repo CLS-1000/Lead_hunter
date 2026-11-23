@@ -38,12 +38,23 @@ STOPWORDS = {
     "an", "a", "is", "be", "as", "vs", "versus",
 }
 TIER_ORDER = {TIER_1: 0, TIER_2: 1}
+# Generic web-page verbs the capitalized-phrase pass picks up as "names". Never clues.
+DEFAULT_CLUE_STOP_PHRASES = (
+    "Opt Out", "Opt In", "Look Up", "Sign Up", "Sign In", "Log In", "Log Out", "Learn More", "Read More",
+    "See More", "Show More", "Find Out", "Find Out More", "Click Here", "Contact Us", "About Us", "Get Started",
+    "Subscribe Now", "Download Now", "Apply Now", "Join Now", "Shop Now", "Check Out", "Go Back", "Skip To",
+    "Read Full", "Learn How", "Get Help", "Search Results",
+)
 DEFAULT_PATHS = {
     "primary": '"{term}" (site:.gov OR filetype:pdf)',
     "primary_bill": '"{term}" {state} (site:.gov OR filetype:pdf)',  # bill clue when the topic names a state
     "corroboration": '"{term}" {topic}',
     "primary_domain": "site:{term} filetype:pdf",
 }
+
+
+def _fold(phrase: str) -> str:
+    return " ".join(phrase.casefold().split())
 
 
 WORD_RE = re.compile(r"[A-Za-z0-9][\w.&'-]*")
@@ -136,6 +147,8 @@ class Investigation:
         self.pick_leads_n = pick_leads or int(icfg.get("pick_leads", 3))
         self.clues_per_lead = clues_per_lead or int(icfg.get("clues_per_lead", 3))
         self.pick_clues_n = pick_clues or int(icfg.get("pick_clues", 3))
+        self.clue_stop = {_fold(x) for x in icfg.get("clue_stop_phrases", DEFAULT_CLUE_STOP_PHRASES)}
+        self.min_clue_carriers = int(icfg.get("min_clue_carriers", 2))
         self.paths = {**DEFAULT_PATHS, **(icfg.get("paths") or {})}
         id_patterns = cfg.get("extract", {}).get("identifier_patterns") or DEFAULT_ID_PATTERNS
         self.bill_pattern = id_patterns.get("us_state_bill", DEFAULT_ID_PATTERNS["us_state_bill"])
@@ -237,6 +250,9 @@ class Investigation:
                     continue
                 if kind == "domain" and value == row["domain"]:
                     continue  # the lead's own site isn't a clue; sites it *mentions* are
+                if kind == "entity" and (_fold(value) in self.clue_stop or
+                                         self._usable_carriers(value) < self.min_clue_carriers):
+                    continue  # a generic verb phrase, or a name only one usable lead mentions
                 taken.add(key)
                 text = self._clue_text(kind, value)
                 out.append(Query(query_id=f"{self.inv_id}:clue_{kind}:{short_id(kind, value, n=8)}",
@@ -246,6 +262,13 @@ class Investigation:
                 if n >= self.clues_per_lead:
                     break
         return out
+
+    def _usable_carriers(self, entity: str) -> int:
+        """Usable (tier 1/2) leads in this investigation that mention this name."""
+        return self.store.db.execute(
+            """SELECT COUNT(DISTINCT t.lead_id) FROM lead_terms t JOIN leads l ON l.lead_id = t.lead_id
+               WHERE t.term_type='entity' AND t.term_value=? AND l.topic_id=? AND l.tier IN (?,?)""",
+            (entity, self.inv_id, TIER_1, TIER_2)).fetchone()[0]
 
     def _is_state_bill(self, kind: str, value: str) -> bool:
         return bool(kind == "identifier" and self.topic.get("state") and re.fullmatch(self.bill_pattern, value.strip()))
