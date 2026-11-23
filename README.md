@@ -82,6 +82,11 @@ Out of the box it runs offline against `config/fixtures/sample_results.json`. Th
 - **Tiers:** a high score alone never verifies a lead. `tier_1_verified` needs score ≥ `tier_1_min_score` **and** one of these:
   - (A) the source itself is primary or high-credibility (primary: `.gov`-style suffixes, plus US state hosts such as `*.state.or.us` via `credibility.primary_host_patterns`), or
   - (B) one of the lead's identifiers appears on ≥ 2 other domains that each meet the credibility floor. Mirrors don't count.
+    - **Bills under (B):** a bill identifier corroborates only with the same state and number.
+      - Same session on both sides: counts.
+      - Different known sessions: never counts.
+      - Session unknown on either side: counts only if this investigation has seen at most one session for that bill. Seeing two or more makes it ambiguous: with 2016 and 2024 both present, a bare `OR HB 4017` corroborates neither.
+      - A bill without a known state never corroborates.
 
   A high score with neither stays `tier_2_unverified`, and the brief says why. `tier_3_discarded` covers mirrors (copies of an earlier lead's text), off-target hits (no watchlist entity, identifier or pivot term) and scores under `tier_2_min_score`.
 - **Novelty is frozen at first sight**, so re-runs don't wear down a lead's score. Recency uses a 14-day half-life. An unknown publish date gets a fixed 0.3; the tool doesn't guess one.
