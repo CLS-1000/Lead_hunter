@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from collectors.search_client import SearchClient
+from pipeline.bills import compatible, parse_bill, qualify_identifiers, session_year
 from pipeline.canonical import normalize_identifier, short_id
 from pipeline.config import build_watchlist_queries
 from pipeline.extract import DEFAULT_ID_PATTERNS, find_identifiers
@@ -99,7 +100,7 @@ def topic_from_text(text: str, cfg: dict[str, Any]) -> dict[str, Any]:
     if not text:
         raise ValueError("topic is empty")
     patterns = cfg.get("extract", {}).get("identifier_patterns") or DEFAULT_ID_PATTERNS
-    idents = [v for _, v in find_identifiers(text, patterns)]
+    idents = [v for _, v in qualify_identifiers(find_identifiers(text, patterns), text)]
     words = []
     for w in WORD_RE.findall(text):
         if _significant(w) and w not in words:
@@ -286,7 +287,8 @@ class Investigation:
             for t in terms:
                 kind, value = t["term_type"], t["term_value"]
                 key = value.casefold()
-                if key in skip or key in taken or key in issued_terms:
+                if key in skip or key in taken or key in issued_terms or (
+                        parse_bill(value) and any(compatible(value, t) for t in self.topic["identifiers"])):
                     continue
                 if kind == "domain" and value == row["domain"]:
                     continue  # the lead's own site isn't a clue; sites it *mentions* are
@@ -311,13 +313,19 @@ class Investigation:
             (entity, self.inv_id, TIER_1, TIER_2)).fetchone()[0]
 
     def _is_state_bill(self, kind: str, value: str) -> bool:
-        return bool(kind == "identifier" and self.topic.get("state") and re.fullmatch(self.bill_pattern, value.strip()))
+        return bool(kind == "identifier" and self.topic.get("state") and parse_bill(value))
+
+    def _bill_search(self, value: str) -> tuple[str, str]:
+        """'OR HB 4017 (2022)' -> ('HB 4017', '2022'): what to quote, and the session year to add."""
+        _, bill, session = parse_bill(value) or (None, value, None)
+        return bill, session_year(session)
 
     def _clue_text(self, kind: str, value: str) -> str:
         if kind == "domain":
             return f'site:{value} "{self.topic["topic"]}"'
-        if self._is_state_bill(kind, value):  # every state has an HB 4017: search the topic's
-            return f'"{value}" {state_query_term(self.topic["state"])}'
+        if self._is_state_bill(kind, value):  # every state, and every session, has an HB 4017
+            bill, year = self._bill_search(value)
+            return " ".join(filter(None, [f'"{bill}"', state_query_term(self.topic["state"]), year]))
         return f'"{value}"'
 
     def _path_text(self, path: str, kind: str, term: str) -> str:
@@ -328,7 +336,13 @@ class Investigation:
         else:
             tmpl = self.paths[path]  # corroboration already carries the topic, state included
         state = self.topic.get("state")
-        return tmpl.format(term=term, topic=self.topic["topic"], state=state_query_term(state) if state else "")
+        state_q = state_query_term(state) if state else ""
+        topic = self.topic["topic"]
+        if parse_bill(term):  # search the bill as written in documents, with its session year
+            term, year = self._bill_search(term)
+            if year:
+                state_q, topic = f"{state_q} {year}".strip(), f"{year} {topic}"
+        return tmpl.format(term=term, topic=topic, state=state_q)
 
     def _pick_clues(self, clue_qs: list[Query]) -> list[dict[str, Any]]:
         """Rank clues by what their search brought back, not counting the lead the clue came from.

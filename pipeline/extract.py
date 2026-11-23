@@ -15,6 +15,7 @@ from pipeline.canonical import (
     normalize_identifier,
     normalize_url,
 )
+from pipeline.bills import qualify_identifiers
 from pipeline.models import Extracted, Lead, RawRecord
 
 DEFAULT_ID_PATTERNS = {
@@ -151,7 +152,8 @@ def extract_signals(text: str, topic: dict[str, Any], cfg: dict[str, Any], sourc
     return Extracted(
         entities_matched=tuple(matched),
         entities_candidate=tuple(candidates),
-        identifiers=tuple(find_identifiers(text, patterns)),
+        # bills carry state + session when the hit shows them ("OR HB 4017 (2016)"), see pipeline.bills
+        identifiers=tuple(qualify_identifiers(find_identifiers(text, patterns), text, source_url)),
         domains=tuple(domains),
         urls=tuple(urls),
         dates=tuple(find_dates(text)),

@@ -16,10 +16,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from urllib.parse import unquote, urlsplit
 from datetime import datetime
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
+from pipeline.bills import compatible, parse_bill
 from pipeline.extract import DEFAULT_ID_PATTERNS
 from pipeline.models import TIER_1, TIER_2, TIER_3, Lead, ScoreResult
 from pipeline.us_states import state_in_hit
@@ -101,14 +102,22 @@ def is_on_target(lead: Lead, topic: dict[str, Any], extra_terms: tuple[str, ...]
     stated = state_in_hit(state, text, lead.normalized_url, lead.domain) if state else True
 
     def counts(term: str) -> bool:  # a bill number counts only alongside the topic's state
-        return stated or not (bill_pattern and re.fullmatch(bill_pattern, term.strip()))
+        return stated or not parse_bill(term)
+
+    hit_bills = [v for k, v in lead.extracted.identifiers if k == "us_state_bill"]
+
+    def mentioned(term: str) -> bool:
+        # bills by identity (state + session + number must not conflict), everything else as text
+        if parse_bill(term):
+            return any(compatible(term, b) for b in hit_bills)
+        return term.casefold() in text
 
     topic_ids = [t for t in topic.get("identifiers", []) if t]
-    if any(t.casefold() in text and counts(t) for t in topic_ids) or any(
+    if any(mentioned(t) and counts(t) for t in topic_ids) or any(
         v.casefold() in {t.casefold() for t in topic_ids} and counts(v) for _, v in lead.extracted.identifiers
     ):
         return True
-    if not any(t and t.casefold() in text and counts(t) for t in extra_terms):
+    if not any(t and mentioned(t) and counts(t) for t in extra_terms):
         return False
     if topic.get("investigation"):
         return any(has_word(text, w) for w in words)

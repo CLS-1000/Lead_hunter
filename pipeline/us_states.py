@@ -33,6 +33,16 @@ def find_state(text: str) -> str | None:
     return next(s for s in STATES if s.casefold() == m.group(1).casefold())
 
 
+def find_states(text: str) -> list[str]:
+    """Every distinct US state named in `text`, in order of first mention."""
+    out: list[str] = []
+    for m in _STATE_RE.finditer(text):
+        s = next(s for s in STATES if s.casefold() == m.group(1).casefold())
+        if s not in out:
+            out.append(s)
+    return out
+
+
 def state_query_term(state: str) -> str:
     """How a state goes into a search query: quoted when it's more than one word."""
     return f'"{state}"' if " " in state else state

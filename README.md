@@ -103,6 +103,12 @@ There's no config to edit: the topic itself becomes the watchlist entry. A resul
 
 **Clue and path hits:** a hit found through a clue counts as on-target only if it has the clue term **and** at least one significant word of the topic.
 
+**Bill identity:** a bill is identified by state, session and number when the hit shows them, written like `OR HB 4017 (2016)`. Any part that isn't shown is left out (`HB 4017`, `OR HB 4017`), never guessed.
+- **Spelled-out forms:** `House Bill 2052` and `H.B. 2052` both become `HB 2052`.
+- **Session:** taken from OLIS paths (`/2023R1/`, `/2020S1/`), from "2023 Regular Session" or "Oregon Laws 2023", or from a year right after the bill, as in `HB 4017 (2026)`.
+- **State:** taken from the host (`oregonlegislature.gov`, `*.or.us`), or from the text when it names exactly one state.
+- **Matching:** the same number with two different known sessions is two different bills. A clue `OR HB 4017 (2022)` doesn't match a 2016 page about another HB 4017. A bill clue is searched with its session year: `"HB 4017" Oregon 2022`.
+
 **Bill numbers:** every state has an HB 4017. When the topic names a US state, bill clues are searched with the state (`"HB 4017" Oregon`), and a hit that's on-target only through a bill number must show the state: in its text, its URL (`oregonlegislature.gov`) or as a state host (`*.or.us`).
 
 **Clue filter:** a name clue is skipped when it's a generic page verb (`Opt Out`, `Look Up`, `Sign Up`, `Learn More`, `Read More` and similar; `investigate.clue_stop_phrases`), or when fewer than `investigate.min_clue_carriers` (2) usable leads mention it.
