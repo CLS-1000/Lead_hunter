@@ -197,9 +197,10 @@ Every run writes `reports/<Brief ID>.html` and `.md` in the Notitia Civica World
 - **Signal entries:** each one gives what happened, the evidence and its provenance, the verification level, and any counter-evidence.
 - **Leads:** written as paste-ready research prompts with a scope, what to check, and what would confirm or rule each one out.
 - **Topics:** shown by their text (the watchlist's `topic`, or the investigation topic), never the internal ID. The Bottom Line counts followed leads against usable (tier 1 + 2) leads per run, the same numbers the pick reasons state.
-- **Headlines:** a title that's only page numbers or only the site's name (`1 2 3 … 29`, `Oregonlegislature`) gives way to the snippet's first sentence, then the URL path. Broken PDF ligatures (`informaΘon`, `hΣps`, `Respondent¶s`) are repaired for display only; stored evidence and its hashes keep the text as received.
+- **Headlines:** a title that's only page numbers, only the site's name or site boilerplate (`1 2 3 … 29`, `Oregonlegislature`, `COPYRIGHT NOTICE`, `Privacy Policy`, `Page Not Found`) gives way to the snippet's first sentence (a real sentence: capitalized, four words or more), then the URL path. A path longer than 60 characters is cut to its last meaningful segment.
+- **Status:** rows with the same title on the same site (case and punctuation aside) merge into one, marked `(N pages)`. Broken PDF ligatures (`informaΘon`, `hΣps`, `Respondent¶s`) are repaired for display only; stored evidence and its hashes keep the text as received.
 - **One lead per bill:** `OR HB 2052` and `HB 2052` fold into `OR HB 2052 (2023)` when that's the only most specific form in play, carrying every source of each form. With two sessions or two states in play, every form stays its own lead.
-- **Lead prompts:** no date scope unless the topic names a time window, and no lead whose name is only generic words (`Business Services`, `Regular Session`).
+- **Lead prompts:** no date scope unless the topic names a time window, and no lead whose name is only generic words (`Business Services`, `Regular Session`) or only the topic's own words (`Data Broker` for an Oregon data broker topic). A bill with no known state is labelled `(state unknown)`, and its prompt says to settle the state first.
 - **Text:** every line is a stored fact or a rule outcome, and the HTML and Markdown versions carry identical text (a test checks this). Print the HTML from the browser to get a PDF.
 
 ## threat-signal-console and moby-dork
