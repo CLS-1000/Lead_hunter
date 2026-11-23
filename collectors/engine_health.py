@@ -137,7 +137,7 @@ def verdict(h: dict[str, dict[str, Any]]) -> tuple[str, str]:
             f" (only hostless links from {', '.join(broken)})" if broken else "")
     good = sorted(e for e, x in h.items() if x["quotes"] and x["site"])
     if good:
-        return "OK", f"{', '.join(good)} honour quotes and site:"
+        return "OK", f"{', '.join(good)} {'honours' if len(good) == 1 else 'honour'} quotes and site:"
     blind = sorted(e for e, x in h.items() if x["usable"])
     return "DEGRADED", (f"only engines that ignore quotes/site: answered ({', '.join(blind)}); "
                         "lead_hunter's quoted and site: queries would get look-alike noise")
