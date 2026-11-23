@@ -24,6 +24,7 @@ from typing import Any
 
 from pipeline.canonical import normalize_text
 from pipeline.models import Lead, RawRecord, ScoreResult
+from pipeline.bills import parse_bill
 from pipeline.score import ScoringContext
 
 SCHEMA = """
@@ -334,6 +335,11 @@ class Store:
         for (ident,) in self.db.execute(
             "SELECT term_value FROM lead_terms WHERE lead_id=? AND term_type='identifier'", (lead_id,)
         ):
+            if parse_bill(ident):
+                doms = self.bill_corroborators(ident, row)
+                if doms:
+                    corroboration[ident] = doms
+                continue
             doms = self.db.execute(
                 """SELECT DISTINCT l.domain FROM lead_terms t JOIN leads l ON l.lead_id = t.lead_id
                    WHERE t.term_type='identifier' AND t.term_value=? AND l.lead_id != ?
@@ -356,6 +362,36 @@ class Store:
             extra_terms=extra,
         )
 
+    def bill_corroborators(self, ident: str, row: sqlite3.Row) -> tuple[str, ...]:
+        """Other domains carrying the same bill, under the bill corroboration rule:
+        - same state + same session + same number: counts
+        - a different known session: never counts
+        - session unknown on one side (or both): counts only if this investigation (topic) has
+          seen at most one session for that state + number; two or more = ambiguous
+        The state must be known on both sides. Mirrors and the lead's own domain never count."""
+        state, number, session = parse_bill(ident)
+        if state is None:
+            return ()
+        rows = self.db.execute(
+            """SELECT t.term_value, l.lead_id, l.domain, l.content_hash FROM lead_terms t
+               JOIN leads l ON l.lead_id = t.lead_id
+               WHERE t.term_type='identifier' AND l.topic_id=? AND t.term_value LIKE ?""",
+            (row["topic_id"], f"{state} {number}%")).fetchall()
+        same = [(r, parse_bill(r["term_value"])) for r in rows]
+        same = [(r, p) for r, p in same if p and p[0] == state and p[1] == number]
+        sessions = {p[2] for _, p in same if p[2]}
+        out = set()
+        for r, p in same:
+            if r["lead_id"] == row["lead_id"] or r["domain"] == row["domain"] or r["content_hash"] == row["content_hash"]:
+                continue
+            if session and p[2]:
+                ok = session == p[2]
+            else:
+                ok = len(sessions) <= 1
+            if ok:
+                out.add(r["domain"])
+        return tuple(sorted(out))
+
     def leads_sharing_identifiers(self, lead_ids: list[str]) -> list[str]:
         if not lead_ids:
             return []
@@ -365,7 +401,20 @@ class Store:
                 JOIN lead_terms t2 ON t1.term_type='identifier' AND t2.term_type='identifier'
                                    AND t1.term_value = t2.term_value
                 WHERE t1.lead_id IN ({ph}) ORDER BY t2.lead_id""", lead_ids)
-        return [r[0] for r in rows]
+        out = [r[0] for r in rows]
+        # bills: same state + number, any session, may corroborate (see bill_corroborators)
+        for (ident,) in self.db.execute(
+                f"SELECT DISTINCT term_value FROM lead_terms WHERE term_type='identifier' AND lead_id IN ({ph})",
+                lead_ids).fetchall():
+            pb = parse_bill(ident)
+            if pb and pb[0]:
+                for (lid, value) in self.db.execute(
+                        "SELECT lead_id, term_value FROM lead_terms WHERE term_type='identifier' AND term_value LIKE ?",
+                        (f"{pb[0]} {pb[1]}%",)).fetchall():
+                    q = parse_bill(value)
+                    if q and q[:2] == pb[:2] and lid not in out:
+                        out.append(lid)
+        return sorted(out)
 
     def pivot_rows(self, eligible_tiers: list[str], min_score: float, max_hops: int,
                    term_types: list[str]) -> list[sqlite3.Row]:

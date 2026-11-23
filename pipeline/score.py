@@ -18,7 +18,9 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
+from pipeline.bills import compatible, exact, parse_bill
 from pipeline.extract import DEFAULT_ID_PATTERNS
 from pipeline.models import TIER_1, TIER_2, TIER_3, Lead, ScoreResult
 from pipeline.us_states import state_in_hit
@@ -63,6 +65,20 @@ def has_word(text_folded: str, word: str) -> bool:
     return re.search(r"(?<![0-9a-z])" + re.escape(word.casefold()), text_folded) is not None
 
 
+def topic_words_needed(n: int) -> int:
+    """All words for short topics (n <= 2); otherwise all but one, never fewer than 2."""
+    return n if n <= 2 else max(2, n - 1)
+
+
+def topic_words_present(words: list[str], haystack_folded: str) -> int:
+    return sum(has_word(haystack_folded, w) for w in words)
+
+
+def url_path(url: str) -> str:
+    """The URL's path, decoded and casefolded ('/data-brokers-registry/...'). Not the host."""
+    return unquote(urlsplit(url or "").path).casefold()
+
+
 def is_on_target(lead: Lead, topic: dict[str, Any], extra_terms: tuple[str, ...] = (),
                  bill_pattern: str | None = None) -> bool:
     """On-target = mentions a watchlist entity, a watchlist identifier, or the pivot
@@ -77,25 +93,41 @@ def is_on_target(lead: Lead, topic: dict[str, Any], extra_terms: tuple[str, ...]
     if lead.extracted.entities_matched:
         return True
     text = f"{lead.title}\n{lead.snippet}".casefold()
-    # Ad hoc investigation topics: every significant word of the topic present counts as on-target.
+    # Ad hoc investigation topics: enough of the topic's significant words, at word starts,
+    # in the title, snippet or URL path (official pages often put the subject only in the path).
     words = topic.get("all_words") or []
-    if words and all(w.casefold() in text for w in words):
+    if words and topic_words_present(words, f"{text}\n{url_path(lead.normalized_url)}") >= topic_words_needed(len(words)):
         return True
     state = topic.get("state")
     stated = state_in_hit(state, text, lead.normalized_url, lead.domain) if state else True
 
     def counts(term: str) -> bool:  # a bill number counts only alongside the topic's state
-        return stated or not (bill_pattern and re.fullmatch(bill_pattern, term.strip()))
+        return stated or not parse_bill(term)
+
+    hit_bills = [v for k, v in lead.extracted.identifiers if k == "us_state_bill"]
+
+    def mentioned(term: str) -> bool:
+        # bills by identity (state + session + number must not conflict), everything else as text
+        if parse_bill(term):
+            return any(compatible(term, b) for b in hit_bills)
+        return term.casefold() in text
 
     topic_ids = [t for t in topic.get("identifiers", []) if t]
-    if any(t.casefold() in text and counts(t) for t in topic_ids) or any(
+    if any(mentioned(t) and counts(t) for t in topic_ids) or any(
         v.casefold() in {t.casefold() for t in topic_ids} and counts(v) for _, v in lead.extracted.identifiers
     ):
         return True
-    if not any(t and t.casefold() in text and counts(t) for t in extra_terms):
+    # A clue bill whose identity the hit matches exactly (state, session, number all known
+    # and equal) is the same bill: on-target on its own, no topic word needed.
+    if any(parse_bill(t) and any(exact(t, b) for b in hit_bills) for t in extra_terms):
+        return True
+    if not any(t and mentioned(t) and counts(t) for t in extra_terms):
         return False
     if topic.get("investigation"):
-        return any(has_word(text, w) for w in words)
+        # The state alone never counts as the topic word: every page about the state has it.
+        state_words = set(state.casefold().split()) if state else set()
+        own = [w for w in words if w.casefold() not in state_words] or words
+        return any(has_word(text, w) for w in own)
     return True
 
 

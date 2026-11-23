@@ -82,6 +82,11 @@ Out of the box it runs offline against `config/fixtures/sample_results.json`. Th
 - **Tiers:** a high score alone never verifies a lead. `tier_1_verified` needs score ≥ `tier_1_min_score` **and** one of these:
   - (A) the source itself is primary or high-credibility (primary: `.gov`-style suffixes, plus US state hosts such as `*.state.or.us` via `credibility.primary_host_patterns`), or
   - (B) one of the lead's identifiers appears on ≥ 2 other domains that each meet the credibility floor. Mirrors don't count.
+    - **Bills under (B):** a bill identifier corroborates only with the same state and number.
+      - Same session on both sides: counts.
+      - Different known sessions: never counts.
+      - Session unknown on either side: counts only if this investigation has seen at most one session for that bill. Seeing two or more makes it ambiguous: with 2016 and 2024 both present, a bare `OR HB 4017` corroborates neither.
+      - A bill without a known state never corroborates.
 
   A high score with neither stays `tier_2_unverified`, and the brief says why. `tier_3_discarded` covers mirrors (copies of an earlier lead's text), off-target hits (no watchlist entity, identifier or pivot term) and scores under `tier_2_min_score`.
 - **Novelty is frozen at first sight**, so re-runs don't wear down a lead's score. Recency uses a 14-day half-life. An unknown publish date gets a fixed 0.3; the tool doesn't guess one.
@@ -95,19 +100,25 @@ uv run run.py --mode investigate --topic "your topic in plain words" --pick-lead
 uv run run.py --mode report-only --topic "your topic in plain words"     # re-print the brief
 ```
 
-There's no config to edit: the topic itself becomes the watchlist entry. A result counts as on-target when it contains the whole phrase or every significant word of it. One run has three rounds:
+There's no config to edit: the topic itself becomes the watchlist entry. A result counts as on-target when it contains the whole phrase, or enough of the topic's significant words in its title, snippet or URL path (not the host), matched at word starts so `broker` matches `brokers`. Topics of one or two words need every word; longer topics need all but one, and never fewer than 2. One run has three rounds:
 
 1. **Leads:** search the topic as an exact phrase, as a PDF, over the last week, and on .gov sites with its significant words unquoted (`Oregon data broker registry site:.gov`), then score everything. Quote a phrase in the topic to keep it together there: `--topic 'Oregon "data broker" registry'`.
 2. **Clues:** take the strongest leads (verified first, then by score). From each one, collect the IDs, names and other sites it mentions that your topic didn't, and search each of them.
 3. **Paths:** take the clues whose searches brought back new scored evidence, not just the lead they came from. Give each one two searches: the **official record** (`.gov` or PDF) and **independent coverage** (the clue plus your topic).
 
-**Clue and path hits:** a hit found through a clue counts as on-target only if it has the clue term **and** at least one significant word of the topic.
+**Clue and path hits:** a hit found through a clue counts as on-target only if it has the clue term **and** at least one significant word of the topic other than the state name, since every page about Oregon says "Oregon". The exception is a bill whose identity matches the clue's exactly (state, session and number all known and equal): that hit is the same bill and needs no topic word.
+
+**Bill identity:** a bill is identified by state, session and number when the hit shows them, written like `OR HB 4017 (2016)`. Any part that isn't shown is left out (`HB 4017`, `OR HB 4017`), never guessed.
+- **Spelled-out forms:** `House Bill 2052` and `H.B. 2052` both become `HB 2052`.
+- **Session:** taken from OLIS paths (`/2023R1/`, `/2020S1/`), from "2023 Regular Session" or "Oregon Laws 2023", or from a year right after the bill, as in `HB 4017 (2026)`.
+- **State:** taken from the host (`oregonlegislature.gov`, `*.or.us`), or from the text when it names exactly one state.
+- **Matching:** the same number with two different known sessions is two different bills. A clue `OR HB 4017 (2022)` doesn't match a 2016 page about another HB 4017. A bill clue is searched with its session year: `"HB 4017" Oregon 2022`.
 
 **Bill numbers:** every state has an HB 4017. When the topic names a US state, bill clues are searched with the state (`"HB 4017" Oregon`), and a hit that's on-target only through a bill number must show the state: in its text, its URL (`oregonlegislature.gov`) or as a state host (`*.or.us`).
 
-**Clue filter:** a name clue is skipped when it's a generic page verb (`Opt Out`, `Look Up`, `Sign Up`, `Learn More`, `Read More` and similar; `investigate.clue_stop_phrases`), or when fewer than `investigate.min_clue_carriers` (2) usable leads mention it.
+**Clue filter:** a name clue is skipped when it's made only of the topic's own words (`Data Brokers` for an Oregon data broker topic, since every significant word starts with a topic word), when it's a generic page verb (`Opt Out`, `Look Up`, `Sign Up`, `Learn More`, `Read More` and similar; `investigate.clue_stop_phrases`), or when fewer than `investigate.min_clue_carriers` (2) usable leads mention it.
 
-**Picks:** every pick is a fixed rule written to the ledger with its reason. A clue with nothing behind it is not followed. Each pick round takes at most one lead per site: a site already picked is skipped, and a clue stands on its best finding from a site no earlier clue used.
+**Picks:** every pick is a fixed rule written to the ledger with its reason. A clue with nothing behind it is not followed. Each pick round limits leads per site. A tier-2 lead or finding is only picked from a site nothing has been picked from yet. Tier-1 (verified) leads can share a site, up to 3 per host, because a document repository like OLIS keeps every bill's papers under one host. A clue stands on its best finding that the same limits allow.
 
 **Cost warning:** before a live run (any backend except the fixture), investigate prints a request plan. It gives the exact round-1 query count and how many of those the search cache already holds, plus a ceiling for rounds 2–3 (`pick_leads × clues_per_lead` clues and `pick_clues × 2` paths). Which round 2–3 requests the cache will answer depends on round 1, so it can't be known in advance. Retries can add up to `max_retries` per request.
 

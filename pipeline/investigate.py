@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from collectors.search_client import SearchClient
+from pipeline.bills import compatible, parse_bill, qualify_identifiers, session_year
 from pipeline.canonical import normalize_identifier, short_id
 from pipeline.config import build_watchlist_queries
 from pipeline.extract import DEFAULT_ID_PATTERNS, find_identifiers
@@ -57,6 +58,17 @@ def site_key(row: Any) -> str:
     """The site a lead counts against for one-per-site picks. A lead with no domain is
     its own site, so empty domains can never be grouped (the store refuses them anyway)."""
     return row["domain"] or f"(no domain:{row['lead_id']})"
+
+
+TIER1_PER_SITE = 3
+SITE_RULE = f"tier 1: up to {TIER1_PER_SITE} per site, tier 2: one per site"
+
+
+def site_allows(picked_per_site: dict[str, int], row: Any) -> bool:
+    """Tier-1 (verified) leads may share a host up to TIER1_PER_SITE picks: a document repository
+    like OLIS keeps every bill's papers under one host. Tier 2 only on a host not picked yet."""
+    n = picked_per_site.get(site_key(row), 0)
+    return n < TIER1_PER_SITE if row["tier"] == TIER_1 else n == 0
 
 
 def _fold(phrase: str) -> str:
@@ -99,7 +111,7 @@ def topic_from_text(text: str, cfg: dict[str, Any]) -> dict[str, Any]:
     if not text:
         raise ValueError("topic is empty")
     patterns = cfg.get("extract", {}).get("identifier_patterns") or DEFAULT_ID_PATTERNS
-    idents = [v for _, v in find_identifiers(text, patterns)]
+    idents = [v for _, v in qualify_identifiers(find_identifiers(text, patterns), text)]
     words = []
     for w in WORD_RE.findall(text):
         if _significant(w) and w not in words:
@@ -248,15 +260,15 @@ class Investigation:
                 if row["tier"] in TIER_ORDER and row["lead_id"] not in followed]
         rows.sort(key=lambda x: (TIER_ORDER[x["tier"]], -x["score"], x["hop"], x["lead_id"]))
         picked: list[dict[str, Any]] = []
-        sites: set[str] = set()
-        for row in rows:  # at most one lead per site, so one site can't fill the round
+        sites: dict[str, int] = {}
+        for row in rows:  # one site can't fill the round; verified documents can share one
             if len(picked) >= self.pick_leads_n:
                 break
-            if site_key(row) in sites:
+            if not site_allows(sites, row):
                 continue
-            sites.add(site_key(row))
+            sites[site_key(row)] = sites.get(site_key(row), 0) + 1
             rank = len(picked) + 1
-            reason = (f"#{rank} of {len(rows)} usable leads not yet followed (one per site): {row['tier']}, "
+            reason = (f"#{rank} of {len(rows)} usable leads not yet followed ({SITE_RULE}): {row['tier']}, "
                       f"score {row['score']:.1f}" + (f", found at hop {row['hop']}" if row["hop"] else ""))
             self._pick("leads", row["lead_id"], rank, reason)
             picked.append({"lead_id": row["lead_id"], "title": row["title"], "score": row["score"],
@@ -286,13 +298,14 @@ class Investigation:
             for t in terms:
                 kind, value = t["term_type"], t["term_value"]
                 key = value.casefold()
-                if key in skip or key in taken or key in issued_terms:
+                if key in skip or key in taken or key in issued_terms or (
+                        parse_bill(value) and any(compatible(value, t) for t in self.topic["identifiers"])):
                     continue
                 if kind == "domain" and value == row["domain"]:
                     continue  # the lead's own site isn't a clue; sites it *mentions* are
-                if kind == "entity" and (_fold(value) in self.clue_stop or
+                if kind == "entity" and (_fold(value) in self.clue_stop or self._only_topic_words(value) or
                                          self._usable_carriers(value) < self.min_clue_carriers):
-                    continue  # a generic verb phrase, or a name only one usable lead mentions
+                    continue  # generic verb phrase, just the topic's own words, or named by one usable lead
                 taken.add(key)
                 text = self._clue_text(kind, value)
                 out.append(Query(query_id=f"{self.inv_id}:clue_{kind}:{short_id(kind, value, n=8)}",
@@ -303,6 +316,13 @@ class Investigation:
                     break
         return out
 
+    def _only_topic_words(self, name: str) -> bool:
+        """'Data Brokers' for the topic 'Oregon data broker registry': every significant word of the
+        name starts with a topic word, so searching it only repeats the topic."""
+        topic = [w.casefold() for w in self.topic["all_words"]]
+        words = [w.casefold() for w in WORD_RE.findall(name) if _significant(w)]
+        return all(any(w.startswith(t) for t in topic) for w in words)
+
     def _usable_carriers(self, entity: str) -> int:
         """Usable (tier 1/2) leads in this investigation that mention this name."""
         return self.store.db.execute(
@@ -311,13 +331,19 @@ class Investigation:
             (entity, self.inv_id, TIER_1, TIER_2)).fetchone()[0]
 
     def _is_state_bill(self, kind: str, value: str) -> bool:
-        return bool(kind == "identifier" and self.topic.get("state") and re.fullmatch(self.bill_pattern, value.strip()))
+        return bool(kind == "identifier" and self.topic.get("state") and parse_bill(value))
+
+    def _bill_search(self, value: str) -> tuple[str, str]:
+        """'OR HB 4017 (2022)' -> ('HB 4017', '2022'): what to quote, and the session year to add."""
+        _, bill, session = parse_bill(value) or (None, value, None)
+        return bill, session_year(session)
 
     def _clue_text(self, kind: str, value: str) -> str:
         if kind == "domain":
             return f'site:{value} "{self.topic["topic"]}"'
-        if self._is_state_bill(kind, value):  # every state has an HB 4017: search the topic's
-            return f'"{value}" {state_query_term(self.topic["state"])}'
+        if self._is_state_bill(kind, value):  # every state, and every session, has an HB 4017
+            bill, year = self._bill_search(value)
+            return " ".join(filter(None, [f'"{bill}"', state_query_term(self.topic["state"]), year]))
         return f'"{value}"'
 
     def _path_text(self, path: str, kind: str, term: str) -> str:
@@ -328,7 +354,13 @@ class Investigation:
         else:
             tmpl = self.paths[path]  # corroboration already carries the topic, state included
         state = self.topic.get("state")
-        return tmpl.format(term=term, topic=self.topic["topic"], state=state_query_term(state) if state else "")
+        state_q = state_query_term(state) if state else ""
+        topic = self.topic["topic"]
+        if parse_bill(term):  # search the bill as written in documents, with its session year
+            term, year = self._bill_search(term)
+            if year:
+                state_q, topic = f"{state_q} {year}".strip(), f"{year} {topic}"
+        return tmpl.format(term=term, topic=topic, state=state_q)
 
     def _pick_clues(self, clue_qs: list[Query]) -> list[dict[str, Any]]:
         """Rank clues by what their search brought back, not counting the lead the clue came from.
@@ -347,19 +379,19 @@ class Investigation:
             scored.append((0 if new else 1, TIER_ORDER[best["tier"]], -best["score"], order, q, ranked, len(new)))
         scored.sort(key=lambda x: x[:4])
         picked: list[dict[str, Any]] = []
-        sites: set[str] = set()
+        sites: dict[str, int] = {}
         for *_, q, ranked, n_new in scored:
             if len(picked) >= self.pick_clues_n:
                 break
             # one lead per site: a clue stands on its best finding from a site no earlier pick used
-            best = next((r for r in ranked if site_key(r) not in sites), None)
+            best = next((r for r in ranked if site_allows(sites, r)), None)
             if best is None:
                 continue  # everything it found is on sites already picked; not followed
-            sites.add(site_key(best))
+            sites[site_key(best)] = sites.get(site_key(best), 0) + 1
             rank = len(picked) + 1
             reason = (f"#{rank} of {len(scored)} clues with usable evidence (of {len(clue_qs)} searched): "
                       f"{n_new} new finding(s), best {best['tier']} at score {best['score']:.1f} "
-                      f"on {best['domain']} (one per site)")
+                      f"on {best['domain']} ({SITE_RULE})")
             self._pick("clues", q.query_id, rank, reason)
             picked.append({"query_id": q.query_id, "term": q.term, "kind": q.angle.removeprefix("clue_"),
                            "best_lead_id": best["lead_id"], "hop": q.hop, "reason": reason})
