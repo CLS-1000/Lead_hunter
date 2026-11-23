@@ -24,6 +24,8 @@ uv run run.py --backend searxng --check-search
 uv run run.py --backend searxng --mode investigate --topic "your topic"
 ```
 
+**Dropped results:** a result with no URL, or with a URL that has no host (a broken engine's redirect like `http:///go/v1/...`), can't carry provenance, so it's dropped. The run summary, `--check-search` and the ledger's `run_finished` event count the drops per engine, so an engine that breaks shows up instead of failing silently. A lead with an empty domain is refused by the store.
+
 **Search cache (replayable runs):** live search results change from minute to minute, so record them once and replay them:
 
 ```bash

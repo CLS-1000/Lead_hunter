@@ -240,6 +240,11 @@ class Store:
             "SELECT e.lead_id, l.canonical_hash FROM lead_evidence e JOIN leads l USING(lead_id) "
             "WHERE e.raw_hash=? AND e.lead_id != ? ORDER BY l.first_seen_at, l.rowid LIMIT 1",
             (record.raw_hash, lead.lead_id)).fetchone()
+        if not lead.domain:
+            # Every lead needs a site: credibility, mirrors and one-per-site picks all key on it.
+            # Search hits without a host are dropped in normalize_results; reaching here is a bug.
+            raise ValueError(f"lead {lead.lead_id} has an empty domain (url {lead.normalized_url!r}, "
+                             f"query {record.query_id}); refusing to record it")
         if known and self.get_lead(lead.lead_id) is None:
             lead = replace(lead, lead_id=known["lead_id"], canonical_hash=known["canonical_hash"])
         self.append("raw_hit", {"record": record.to_dict()}, run_id)

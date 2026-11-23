@@ -108,6 +108,7 @@ def _main(args: argparse.Namespace, cfg: dict) -> int:
                                 pick_clues=args.pick_clues)
             ist = inv.run()
             print(f"{ist.run_id} [investigate] {ist.inv_id} " + json.dumps(ist.as_dict()))
+            print_dropped(inv.runner.client)
             if inv.runner.client.cache is not None:
                 print(f"  search cache {inv.runner.client.cache.dir}: " + json.dumps(inv.runner.client.cache.stats))
             for p in ist.picked_leads:
@@ -121,6 +122,7 @@ def _main(args: argparse.Namespace, cfg: dict) -> int:
         stats = runner.run(args.mode, top_pivots=args.top_pivots) if args.mode != "investigate" else None
         if args.mode not in ("report-only", "investigate"):
             print(f"{runner.run_id} [{args.mode}] " + json.dumps(stats.as_dict()))
+            print_dropped(runner.client)
             for pv in stats.pivots:
                 print(f"  pivot {pv['term']!r} <- {pv['parent_lead_id']} ({pv['query_id']})")
 
@@ -141,6 +143,14 @@ def _main(args: argparse.Namespace, cfg: dict) -> int:
     return 0
 
 
+def print_dropped(client: SearchClient) -> None:
+    """Results dropped because they can't carry provenance, per engine. A broken engine shows here."""
+    labels = {"no_host": "no host in URL", "no_url": "no URL"}
+    for reason, per in sorted(client.stats.get("dropped", {}).items()):
+        detail = ", ".join(f"{eng} {n}" for eng, n in sorted(per.items(), key=lambda kv: (-kv[1], kv[0])))
+        print(f"  search dropped {sum(per.values())} result(s), {labels.get(reason, reason)}: {detail}")
+
+
 def check_search(cfg: dict, text: str) -> int:
     from collectors.search_client import PermanentSearchError, TransientSearchError
     from pipeline.models import Query
@@ -157,6 +167,7 @@ def check_search(cfg: dict, text: str) -> int:
     print(f"[{name}] {'OK' if results else 'EMPTY'}: {len(results)} result(s) for \"{text}\"")
     for r in results[:5]:
         print(f"  {r.rank:>2}. {r.title[:80]}\n      {r.url}  ({r.published_at or 'no date'})")
+    print_dropped(client)
     if not results:
         print("  Backend answered but returned nothing. For SearXNG, check its engines are enabled and not rate-limited.")
     return 0 if results else 1
