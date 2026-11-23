@@ -25,7 +25,7 @@ def test_topic_from_text(cfg):
 
 def test_three_rounds_and_picks_are_logged(cfg, store, client):
     inv, st = run_inv(cfg, store, client)
-    assert len(st.picked_leads) == 3
+    assert len(st.picked_leads) == 4
     assert all(p["tier"] in (TIER_1, TIER_2) for p in st.picked_leads)
     order = [(p["tier"] != TIER_1, -p["score"]) for p in st.picked_leads]
     assert order == sorted(order)  # verified first, then by score
@@ -378,3 +378,11 @@ def test_clue_picks_take_tier1_findings_before_tier2(cfg, store):
     _, st = run_inv(cfg, store, client, topic="Zeta Registry", pick_leads=3, clues_per_lead=5, pick_clues=10)
     tiers = [store.get_lead(c["best_lead_id"])["tier"] for c in st.picked_clues]
     assert tiers and tiers == sorted(tiers, key=lambda t: t != TIER_1)
+
+
+def test_pick_leads_defaults_to_four(cfg, store, client):
+    from tests.conftest import ROOT
+    import yaml
+    assert yaml.safe_load((ROOT / "config" / "queries.yaml").read_text())["investigate"]["pick_leads"] == 4
+    cfg["investigate"].pop("pick_leads")
+    assert Investigation(cfg, store, client, "Acme Gateway", now=NOW).pick_leads_n == 4   # code default too

@@ -200,8 +200,8 @@ def test_request_plan_counts_round1_ceiling_and_cache(cfg, store, tmp_path):
     plan = inv.request_plan()
     assert plan["round1"] == len(inv.round1_queries()) == 4
     assert plan["round1_cached"] == 1 and plan["round1_live"] == 3
-    assert plan["clues_max"] == 3 * 3 and plan["paths_max"] == 3 * 2
-    assert plan["live_max"] == 3 + 9 + 6
+    assert plan["clues_max"] == 4 * 3 and plan["paths_max"] == 3 * 2      # pick_leads 4 x clues_per_lead 3
+    assert plan["live_max"] == 3 + 12 + 6
 
 
 def test_live_investigate_prints_the_request_plan_first(brave, tmp_path, capsys):
@@ -212,8 +212,8 @@ def test_live_investigate_prints_the_request_plan_first(brave, tmp_path, capsys)
     out = capsys.readouterr().out
     plan = out.split("\n", 1)[0]
     assert plan.startswith("request plan (brave): round 1: 4 queries, 0 answered by the cache, 4 live")
-    assert "rounds 2-3: at most 9 clue + 6 path queries" in out
-    assert "at most 19 live requests" in out
+    assert "rounds 2-3: at most 12 clue + 6 path queries" in out
+    assert "at most 22 live requests" in out
 
 
 # --- commit 6: key safety + fixture shape ---------------------------------------------------

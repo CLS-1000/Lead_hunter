@@ -198,7 +198,7 @@ class Investigation:
         icfg = cfg.get("investigate", {})
         self.topic = topic_from_text(topic, cfg)
         self.inv_id = self.topic["id"]
-        self.pick_leads_n = pick_leads or int(icfg.get("pick_leads", 3))
+        self.pick_leads_n = pick_leads or int(icfg.get("pick_leads", 4))
         self.clues_per_lead = clues_per_lead or int(icfg.get("clues_per_lead", 3))
         self.pick_clues_n = pick_clues or int(icfg.get("pick_clues", 3))
         self.clue_stop = {_fold(x) for x in icfg.get("clue_stop_phrases", DEFAULT_CLUE_STOP_PHRASES)}

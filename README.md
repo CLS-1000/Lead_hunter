@@ -24,7 +24,7 @@ uv run run.py --backend searxng --check-search
 uv run run.py --backend searxng --mode investigate --topic "your topic"
 ```
 
-**Brave Search API:** `--backend brave` calls Brave's Web Search API directly, with no SearXNG in between. Put your key in the environment as `BRAVE_SEARCH_KEY`; it's sent in the `X-Subscription-Token` header and never stored. Results map `description` to the snippet and `page_age` to the publish date (a missing date stays missing), and `<strong>` highlight tags are stripped from titles and snippets. `extra_snippets` stays in the raw payload, outside the evidence hash.
+**Brave Search API:** `--backend brave` calls Brave's Web Search API directly, with no SearXNG in between. Put your key in the environment as `BRAVE_SEARCH_KEY`; it's sent in the `X-Subscription-Token` header and never stored. Results map `description` to the snippet and `page_age` to the publish date (a missing date stays missing), and `<strong>` highlight tags are stripped from titles and snippets. `extra_snippets` stays in the raw payload, outside the evidence hash. Identifiers in it (bills, OAR/ORS citations) are extracted; names, dates and URLs in it are not.
 
 **Key safety:** the key goes only into the request header. It's scrubbed out of every error message, even when the server echoes it back, and it never reaches the ledger, the index, cache files or keys, the reports or terminal output; a test checks each of these against a stand-in server that echoes the key. That stand-in mirrors a real Brave response's key names, filled with synthetic values, so no third-party text is stored in the repo.
 
@@ -103,7 +103,7 @@ uv run run.py --mode report-only --topic "your topic in plain words"     # re-pr
 There's no config to edit: the topic itself becomes the watchlist entry. A result counts as on-target when it contains the whole phrase, or enough of the topic's significant words in its title, snippet or URL path (not the host), matched at word starts so `broker` matches `brokers`. Topics of one or two words need every word; longer topics need all but one, and never fewer than 2. One run has three rounds:
 
 1. **Leads:** search the topic as an exact phrase, as a PDF, over the last week, and on .gov sites with its significant words unquoted (`Oregon data broker registry site:.gov`), then score everything. Quote a phrase in the topic to keep it together there: `--topic 'Oregon "data broker" registry'`.
-2. **Clues:** take the strongest leads (verified first, then by score). From each one, collect the IDs, names and other sites it mentions that your topic didn't, and search each of them.
+2. **Clues:** take the strongest leads, 4 by default (`investigate.pick_leads`, or `--pick-leads`), verified first and then by score. From each one, collect the IDs, names and other sites it mentions that your topic didn't, and search each of them.
 3. **Paths:** take the clues whose searches brought back new scored evidence, not just the lead they came from. Give each one two searches: the **official record** (`.gov` or PDF) and **independent coverage** (the clue plus your topic).
 
 **Clue and path hits:** a hit found through a clue counts as on-target only if it has the clue term **and** at least one significant word of the topic other than the state name, since every page about Oregon says "Oregon". The exception is a bill whose identity matches the clue's exactly (state, session and number all known and equal): that hit is the same bill and needs no topic word.

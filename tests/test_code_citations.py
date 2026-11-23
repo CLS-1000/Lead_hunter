@@ -57,3 +57,35 @@ def test_citation_clue_matches_by_identifier_not_spelling(cfg):
                       snippet="OAR 441‑840‑0010 Definitions for data brokers", topic_id=t["id"])
     lead = extract_lead(rec, t, cfg)
     assert is_on_target(lead, t, ("OAR 441-840-0010",))
+
+
+# --- identifiers (only identifiers) from extra_snippets, outside the evidence hash ---------------
+
+def _brave_record(extra):
+    from pipeline.canonical import evidence_hash
+    from pipeline.models import RawRecord
+    payload = {"url": "https://data.broker/laws/oregon-data-broker-registry", "title": "Oregon Data Broker Registry",
+               "snippet": "What the registry requires.", "published_at": None,
+               "source_fields": {"extra_snippets": extra}}
+    return RawRecord(raw_hash=evidence_hash("search", payload), query_id="q", topic_id="t",
+                     source_url=payload["url"], fetched_at="2026-11-23T03:39:56+00:00", adapter="search",
+                     payload=payload)
+
+
+def test_extra_snippets_yield_identifiers_and_leave_raw_hash_alone(cfg):
+    from pipeline.extract import extract_lead
+    with_ids = _brave_record(["at $10,000 in a calendar year.", "ORS 646A.593, OAR 441-840-0050"])
+    without = _brave_record(["at $10,000 in a calendar year."])
+    lead = extract_lead(with_ids, {"id": "t"}, cfg)
+    assert ("statute", "ORS 646A.593") in lead.extracted.identifiers
+    assert ("admin_rule", "OAR 441-840-0050") in lead.extracted.identifiers
+    assert with_ids.raw_hash == without.raw_hash             # extra_snippets are not evidence
+    assert lead.raw_hash == with_ids.raw_hash
+    assert not extract_lead(without, {"id": "t"}, cfg).extracted.identifiers
+
+
+def test_only_identifiers_come_from_extra_snippets(cfg):
+    from pipeline.extract import extract_lead
+    lead = extract_lead(_brave_record(["Marlow Systems filed on 2026-01-05 at https://example.org/x"]), {"id": "t"}, cfg)
+    e = lead.extracted
+    assert "Marlow Systems" not in e.entities_candidate and not e.dates and not e.urls
