@@ -24,6 +24,8 @@ uv run run.py --backend searxng --check-search
 uv run run.py --backend searxng --mode investigate --topic "your topic"
 ```
 
+**Brave Search API:** `--backend brave` calls Brave's Web Search API directly, with no SearXNG in between. Put your key in the environment as `BRAVE_SEARCH_KEY`; it's sent in the `X-Subscription-Token` header and never stored. Results map `description` to the snippet and `page_age` to the publish date (a missing date stays missing), and `<strong>` highlight tags are stripped from titles and snippets. `extra_snippets` stays in the raw payload, outside the evidence hash.
+
 **Search health:** `--check-search [PHRASE]` sends two live queries, bypassing the cache: `"PHRASE"` and `"PHRASE" site:.gov`. It prints a table of the engines you asked SearXNG for, then a verdict:
 
 - **Per engine:** answered, failed (with SearXNG's reason: CAPTCHA, access denied, too many requests) or silent (asked for but never reported, such as an engine that's `inactive` in SearXNG's settings). Plus usable and hostless result counts, and whether it honours quotes (at least half of its results contain the phrase) and `site:` (at least 80% are on `.gov`).

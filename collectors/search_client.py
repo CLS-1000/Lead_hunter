@@ -11,6 +11,7 @@ it in `BACKENDS`.
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import random
@@ -108,10 +109,12 @@ class HttpJsonBackend:
 
     def execute(self, request: dict[str, Any]) -> Any:
         c = self.cfg
-        headers = {"User-Agent": "lead_hunter/0.1"}
+        headers = {"User-Agent": "lead_hunter/0.1", **(c.get("headers") or {})}
         key_env = c.get("api_key_env")
         if key_env and os.environ.get(key_env):
             headers[c.get("api_key_header", "Authorization")] = c.get("api_key_prefix", "") + os.environ[key_env]
+        elif key_env and c.get("api_key_required"):
+            raise PermanentSearchError(f"{key_env} is not set; {self.name} needs an API key in that variable")
         try:
             resp = self.client.get(request["endpoint"], params=request["params"], headers=headers)
         except (httpx.TimeoutException, httpx.TransportError) as exc:
@@ -136,7 +139,20 @@ class HttpJsonBackend:
         if not isinstance(node, list):
             raise PermanentSearchError("results_path did not resolve to a list")
         fmap = c.get("field_map") or {}
-        return [{std: r.get(src) for std, src in fmap.items()} | {"_raw": r} for r in node if isinstance(r, dict)]
+        out = [{std: r.get(src) for std, src in fmap.items()} | {"_raw": r} for r in node if isinstance(r, dict)]
+        for r in out:  # highlight markup (<strong>) off mapped text before anything else reads it; _raw keeps it
+            for f in c.get("strip_html") or []:
+                if isinstance(r.get(f), str):
+                    r[f] = strip_html(r[f])
+        return out
+
+
+_TAG = re.compile(r"<[^>]+>")
+
+
+def strip_html(text: str) -> str:
+    """'<strong>Acme</strong> &amp; co' -> 'Acme & co'. Tags first, then entities."""
+    return " ".join(html.unescape(_TAG.sub("", text)).split())
 
 
 BACKENDS: dict[str, Callable[[dict[str, Any], dict[str, Any]], SearchBackend]] = {}
@@ -175,6 +191,29 @@ def _searxng_factory(search_cfg: dict[str, Any], root_cfg: dict[str, Any]) -> Se
     merged = {**SEARXNG_DEFAULTS, **(search_cfg.get("searxng") or {})}
     backend = HttpJsonBackend(merged, timeout_s=float(search_cfg.get("timeout_s", 20)))
     backend.name = "searxng"
+    return backend
+
+
+BRAVE_DEFAULTS: dict[str, Any] = {
+    "endpoint": "https://api.search.brave.com/res/v1/web/search",
+    "query_param": "q",
+    "extra_params": {"count": 20},
+    "headers": {"Accept": "application/json"},
+    "api_key_env": "BRAVE_SEARCH_KEY",          # read from the environment, never stored in config
+    "api_key_header": "X-Subscription-Token",
+    "api_key_prefix": "",
+    "api_key_required": True,
+    "results_path": "web.results",
+    "field_map": {"url": "url", "title": "title", "snippet": "description", "published_at": "page_age"},
+    "strip_html": ["title", "snippet"],           # Brave highlights matches with <strong>
+}
+
+
+@register_backend("brave")
+def _brave_factory(search_cfg: dict[str, Any], root_cfg: dict[str, Any]) -> SearchBackend:
+    merged = {**BRAVE_DEFAULTS, **(search_cfg.get("brave") or {})}
+    backend = HttpJsonBackend(merged, timeout_s=float(search_cfg.get("timeout_s", 20)))
+    backend.name = "brave"
     return backend
 
 

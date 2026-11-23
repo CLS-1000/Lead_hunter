@@ -20,6 +20,9 @@ search:
     # format: json in it or SearXNG answers 403. Several engines, so one throttled upstream
     # (CAPTCHA, access denied) doesn't empty a search.
     extra_params: {format: json, safesearch: 0, engines: "google,bing,brave,mojeek,duckduckgo"}
+  # brave = Brave Search API directly. Key: BRAVE_SEARCH_KEY in the environment, never stored here.
+  # Defaults (endpoint, count=20, field mapping, HTML stripping) live in collectors/search_client.BRAVE_DEFAULTS.
+  brave: {}
   fixture_path: config/fixtures/sample_results.json
   http:
     endpoint: "http://localhost:8080/search"   # your local or hosted search API
