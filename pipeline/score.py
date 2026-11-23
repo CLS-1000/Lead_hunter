@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from urllib.parse import unquote, urlsplit
 from datetime import datetime
 from typing import Any
 
@@ -63,6 +64,20 @@ def has_word(text_folded: str, word: str) -> bool:
     return re.search(r"(?<![0-9a-z])" + re.escape(word.casefold()), text_folded) is not None
 
 
+def topic_words_needed(n: int) -> int:
+    """All words for short topics (n <= 2); otherwise all but one, never fewer than 2."""
+    return n if n <= 2 else max(2, n - 1)
+
+
+def topic_words_present(words: list[str], haystack_folded: str) -> int:
+    return sum(has_word(haystack_folded, w) for w in words)
+
+
+def url_path(url: str) -> str:
+    """The URL's path, decoded and casefolded ('/data-brokers-registry/...'). Not the host."""
+    return unquote(urlsplit(url or "").path).casefold()
+
+
 def is_on_target(lead: Lead, topic: dict[str, Any], extra_terms: tuple[str, ...] = (),
                  bill_pattern: str | None = None) -> bool:
     """On-target = mentions a watchlist entity, a watchlist identifier, or the pivot
@@ -77,9 +92,10 @@ def is_on_target(lead: Lead, topic: dict[str, Any], extra_terms: tuple[str, ...]
     if lead.extracted.entities_matched:
         return True
     text = f"{lead.title}\n{lead.snippet}".casefold()
-    # Ad hoc investigation topics: every significant word of the topic present counts as on-target.
+    # Ad hoc investigation topics: enough of the topic's significant words, at word starts,
+    # in the title, snippet or URL path (official pages often put the subject only in the path).
     words = topic.get("all_words") or []
-    if words and all(w.casefold() in text for w in words):
+    if words and topic_words_present(words, f"{text}\n{url_path(lead.normalized_url)}") >= topic_words_needed(len(words)):
         return True
     state = topic.get("state")
     stated = state_in_hit(state, text, lead.normalized_url, lead.domain) if state else True

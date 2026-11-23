@@ -95,7 +95,7 @@ uv run run.py --mode investigate --topic "your topic in plain words" --pick-lead
 uv run run.py --mode report-only --topic "your topic in plain words"     # re-print the brief
 ```
 
-There's no config to edit: the topic itself becomes the watchlist entry. A result counts as on-target when it contains the whole phrase or every significant word of it. One run has three rounds:
+There's no config to edit: the topic itself becomes the watchlist entry. A result counts as on-target when it contains the whole phrase, or enough of the topic's significant words in its title, snippet or URL path (not the host), matched at word starts so `broker` matches `brokers`. Topics of one or two words need every word; longer topics need all but one, and never fewer than 2. One run has three rounds:
 
 1. **Leads:** search the topic as an exact phrase, as a PDF, over the last week, and on .gov sites with its significant words unquoted (`Oregon data broker registry site:.gov`), then score everything. Quote a phrase in the topic to keep it together there: `--topic 'Oregon "data broker" registry'`.
 2. **Clues:** take the strongest leads (verified first, then by score). From each one, collect the IDs, names and other sites it mentions that your topic didn't, and search each of them.
