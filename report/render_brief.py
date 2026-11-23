@@ -22,6 +22,7 @@ from typing import Any, Protocol
 from pipeline.canonical import short_id
 from pipeline.models import TIER_1, TIER_2, TIER_3, TIERS
 from pipeline.store import Store
+from report.display import display_title, fix_glyphs, is_generic_term, time_limited
 from report.web import build_web, render_svg, trail_lines, web_summary
 
 __all__ = ["build_brief", "build_web", "collect", "render_html", "render_markdown", "write_report"]
@@ -42,7 +43,10 @@ class Summarizer(Protocol):
 # ------------------------------------------------------------------ data
 
 
-def collect(store: Store, *, max_per_tier: int = 40, topic_id: str | None = None) -> dict[str, Any]:
+def collect(store: Store, *, max_per_tier: int = 40, topic_id: str | None = None,
+            topic_names: dict[str, str] | None = None) -> dict[str, Any]:
+    """`topic_names` maps watchlist topic IDs to their text (config `watchlist[].topic`);
+    investigations carry their own topic text in the index."""
     tiers: dict[str, list[dict[str, Any]]] = {t: [] for t in TIERS}
     unscored = 0
     for row in store.iter_leads(topic_id=topic_id):
@@ -77,8 +81,10 @@ def collect(store: Store, *, max_per_tier: int = 40, topic_id: str | None = None
                   "raw_records": store.db.execute(
                       "SELECT COUNT(DISTINCT e.raw_hash) FROM lead_evidence e JOIN leads l USING(lead_id) "
                       "WHERE l.topic_id=?", (topic_id,)).fetchone()[0]}
+    names = dict(topic_names or {})
+    names.update({r["inv_id"]: r["topic"] for r in store.db.execute("SELECT inv_id, topic FROM investigations")})
     return {"tiers": tiers, "totals": {t: totals.get(t, 0) for t in TIERS}, "unscored": unscored,
-            "store": counts, "issued_pivots": sorted(issued)}
+            "store": counts, "issued_pivots": sorted(issued), "topic_names": names}
 
 
 def top_pivots(data: dict[str, Any], n: int = 8) -> list[dict[str, Any]]:
@@ -93,7 +99,8 @@ def top_pivots(data: dict[str, Any], n: int = 8) -> list[dict[str, Any]]:
                 weight[term] += ld["score"] * w
                 carriers.setdefault(term, []).append(ld)
                 kind.setdefault(term, k)
-    ranked = sorted(weight.items(), key=lambda kv: (-kv[1], kv[0]))[:n]
+    ranked = [kv for kv in sorted(weight.items(), key=lambda kv: (-kv[1], kv[0]))
+              if not (kind[kv[0]] == "entity" and is_generic_term(kv[0]))][:n]
     return [{"term": t, "weight": round(w, 1), "kind": kind[t], "carriers": carriers[t],
              "pivoted": t.casefold() in data["issued_pivots"]} for t, w in ranked]
 
@@ -117,7 +124,15 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
     t1, t2, t3 = data["tiers"][TIER_1], data["tiers"][TIER_2], data["tiers"][TIER_3]
     brief_id = "LH-" + now.strftime("%Y%m%d") + "-" + short_id(
         now.isoformat(), *sorted(ld["lead_id"] + str(ld["score"]) for t in TIERS for ld in data["tiers"][t]), n=6).upper()
-    topics = sorted({ld["topic_id"] for t in (TIER_1, TIER_2) for ld in data["tiers"][t]})
+    names = data.get("topic_names") or {}
+
+    def topic_text(tid: str) -> str:
+        return names.get(tid) or tid
+
+    def headline(ld: dict[str, Any]) -> str:
+        return display_title(ld["title"], ld["url"], ld["snippet"], ld["domain"])
+
+    topics = sorted({topic_text(ld["topic_id"]) for t in (TIER_1, TIER_2) for ld in data["tiers"][t]})
 
     # 1. Bottom line: facts and rule outcomes only.
     bl = [
@@ -136,17 +151,21 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
         bl.append("Topics with live leads: " + ", ".join(topics) + ".")
     if web:
         w = web_summary(web)
+        rounds = web.get("lead_rounds") or []
+        followed = "; ".join(
+            f"{'it' if len(rounds) == 1 else f'run {i}'} followed {r['picked']} of {r['usable']} usable leads"
+            for i, r in enumerate(rounds, 1)) or "it followed no leads"
         bl.append(
-            f"The investigation of \"{web['topic']}\" has run {web['runs']} time(s). It followed {w['picked_leads']} of "
-            f"{w['leads']} usable leads, searched {w['clues']} clues from them, gave {w['picked_clues']} of those "
-            f"clues two search paths each ({w['paths']} paths), and reached {w['findings']} further findings; "
+            f"The investigation of \"{web['topic']}\" has run {web['runs']} time(s): {followed} (tier 1 and 2, "
+            f"not yet followed when picked). It searched {w['clues']} clues from them, gave {w['picked_clues']} of "
+            f"those clues two search paths each ({w['paths']} paths), and reached {w['findings']} further findings; "
             f"{w['crossings']} search(es) came back to something already on the web.")
     bottom = [" ".join(bl)]
     if summarizer and (t1 or t2):
         bottom.append("Machine summary (post-scoring, not verified): " + summarizer.summarize(TIER_1, t1 + t2))
 
     # 2. Status table.
-    status = [{"topic": ld["topic_id"], "lead": ld["title"] or ld["url"], "tier": ld["tier"],
+    status = [{"topic": topic_text(ld["topic_id"]), "lead": headline(ld), "tier": ld["tier"],
                "score": f"{ld['score']:.1f}", "verification": verification_level(ld), "date": _date(ld["published_at"])}
               for t in (TIER_1, TIER_2) for ld in data["tiers"][t]]
 
@@ -169,8 +188,9 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
             counter.append("No primary record or independent corroboration on file yet.")
         b = ld["breakdown"]
         signals.append({
-            "headline": ld["title"] or ld["url"],
-            "what": f"{_date(ld['published_at'])}: {ld['snippet']}" if ld["snippet"] else _date(ld["published_at"]),
+            "headline": headline(ld),
+            "what": (f"{_date(ld['published_at'])}: {fix_glyphs(ld['snippet'])}" if ld["snippet"]
+                     else _date(ld["published_at"])),
             "provenance": prov,
             "verification": f"{verification_level(ld)}. Rule outcome: {'; '.join(ld['reasons'])}.",
             "score": (f"Score {ld['score']:.1f} = credibility {b.get('credibility', 0)} + density {b.get('density', 0)}"
@@ -179,13 +199,15 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
         })
 
     # 4. Discarded.
-    discarded = [f"{ld['score']:.1f} · {ld['title'] or ld['url']} ({ld['domain']}): {'; '.join(ld['reasons'])}" for ld in t3]
+    discarded = [f"{ld['score']:.1f} · {headline(ld)} ({ld['domain']}): {'; '.join(ld['reasons'])}" for ld in t3]
 
     # 5. Leads as paste-ready research prompts.
     leads = []
-    for p in top_pivots(data):
+    for p in top_pivots(data):  # generic names ('Business Services') are already left out
         carriers = sorted(p["carriers"], key=lambda x: -x["score"])
-        topic = carriers[0]["topic_id"]
+        topic = topic_text(carriers[0]["topic_id"])
+        scope = (f"Scope: reporting dated on or after {_date(min(c['first_seen_at'] for c in carriers))}. "
+                 if time_limited(topic) else "Scope: any date; the topic names no time window. ")
         seen_on = sorted({c["domain"] for c in carriers})
         best = carriers[0]
         confirm = ("an official record (NVD, a CISA KEV entry or the vendor's own advisory) naming it"
@@ -197,10 +219,9 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
             "term": p["term"],
             "status": "already pivoted" if p["pivoted"] else "not yet pivoted",
             "prompt": (
-                f"Research \"{p['term']}\" in the context of the {topic} watchlist topic. "
-                f"Scope: reporting dated on or after {_date(min(c['first_seen_at'] for c in carriers))}. "
+                f"Research \"{p['term']}\" in connection with \"{topic}\". {scope}"
                 f"It currently appears in {len(carriers)} scored lead(s) on {', '.join(seen_on)}; the strongest is "
-                f"\"{best['title']}\" ({best['url']}). Check: the primary source for this term, any filings or "
+                f"\"{headline(best)}\" ({best['url']}). Check: the primary source for this term, any filings or "
                 f"advisories that name it, and coverage from outlets not listed here. Confirmed if {confirm} is found "
                 f"and matches the details above. Ruled out if the primary source contradicts them or the term only "
                 f"appears in copies of one original article. Report each finding with its URL and date."
@@ -211,7 +232,7 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
     sources: dict[str, dict[str, Any]] = {}
     for t in TIERS:
         for ld in data["tiers"][t]:
-            sources.setdefault(ld["url"], {"title": ld["title"] or ld["url"], "domain": ld["domain"],
+            sources.setdefault(ld["url"], {"title": headline(ld), "domain": ld["domain"],
                                            "date": _date(ld["published_at"]), "url": ld["url"], "tier": t})
     web_block = None
     if web:
@@ -418,12 +439,13 @@ def render_html(brief: dict[str, Any]) -> str:
 
 def write_report(store: Store, reports_dir: str | Path, *, json_summary: bool = False,
                  summarizer: Summarizer | None = None, stamp: str | None = None,
-                 title: str = "Lead Ledger", topic_id: str | None = None) -> dict[str, Path]:
+                 title: str = "Lead Ledger", topic_id: str | None = None,
+                 topic_names: dict[str, str] | None = None) -> dict[str, Path]:
     reports_dir = Path(reports_dir)
     reports_dir.mkdir(parents=True, exist_ok=True)
     now = datetime.fromisoformat(stamp) if stamp else datetime.now(UTC).replace(microsecond=0)
     web = build_web(store, topic_id) if topic_id else None
-    brief = build_brief(collect(store, topic_id=topic_id), now=now, title=title, summarizer=summarizer, web=web)
+    brief = build_brief(collect(store, topic_id=topic_id, topic_names=topic_names), now=now, title=title, summarizer=summarizer, web=web)
     tag = brief["brief_id"]
     paths = {"markdown": reports_dir / f"{tag}.md", "html": reports_dir / f"{tag}.html"}
     paths["markdown"].write_text(render_markdown(brief), encoding="utf-8")

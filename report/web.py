@@ -12,6 +12,7 @@ from __future__ import annotations
 import html
 import json
 import math
+import re
 from typing import Any
 
 from pipeline.models import TIER_1, TIER_2
@@ -92,7 +93,17 @@ def build_web(store: Store, inv_id: str, max_leads: int = 10) -> dict[str, Any] 
         if rnd == "leads" and f"lead:{node}" in nodes:
             nodes[f"lead:{node}"]["picked"] = pk["reason"]
 
-    return {"inv_id": inv_id, "topic": inv["topic"], "runs": inv["runs"], "nodes": nodes, "edges": edges}
+    # Per run: how many leads were followed out of how many usable ones, the same numbers the
+    # pick reasons state ("#1 of 24 usable leads not yet followed"), not the diagram's node count.
+    lead_rounds: dict[str, dict[str, int]] = {}
+    for r in store.db.execute("SELECT run_id, reason FROM picks WHERE inv_id=? AND round='leads' "
+                              "ORDER BY picked_at, rank", (inv_id,)):
+        m = re.search(r"of (\d+) usable leads", r["reason"] or "")
+        rd = lead_rounds.setdefault(r["run_id"], {"picked": 0, "usable": 0})
+        rd["picked"] += 1
+        rd["usable"] = max(rd["usable"], int(m.group(1)) if m else 0)
+    return {"inv_id": inv_id, "topic": inv["topic"], "runs": inv["runs"], "nodes": nodes, "edges": edges,
+            "lead_rounds": list(lead_rounds.values())}
 
 
 def _attach_finding(nodes, edges, lead_node, row, parent_id: str) -> None:
