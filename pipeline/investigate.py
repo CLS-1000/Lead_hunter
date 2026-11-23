@@ -423,6 +423,8 @@ class Investigation:
         state = self._bill_state(term) if parse_bill(term) else self.topic.get("state")
         state_q = state_query_term(state) if state else ""
         topic = self.topic["topic"]
+        if path == "corroboration" and state and state.casefold() not in topic.casefold():
+            topic = f"{state_q} {topic}"  # the bill's own state ('MO HB 1660') when the topic names none
         if parse_bill(term):  # search the bill as written in documents, with its session year
             term, year = self._bill_search(term)
             if year:

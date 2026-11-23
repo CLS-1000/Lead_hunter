@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from pipeline.bills import compatible, parse_bill
 from pipeline.canonical import short_id
 from pipeline.models import TIER_1, TIER_2, TIER_3, TIERS
 from pipeline.store import Store
@@ -87,6 +88,30 @@ def collect(store: Store, *, max_per_tier: int = 40, topic_id: str | None = None
             "store": counts, "issued_pivots": sorted(issued), "topic_names": names}
 
 
+def _known_parts(bill: str) -> int:
+    state, _, session = parse_bill(bill)
+    return (state is not None) + (session is not None)
+
+
+def _merge_bill_forms(weight: Counter[str], carriers: dict[str, list[dict[str, Any]]], kind: dict[str, str]) -> None:
+    """'OR HB 2052' and 'HB 2052' fold into 'OR HB 2052 (2023)' when that is the only most specific
+    form of the bill in play. Two sessions (or two states) in play: every form stays, nothing guessed."""
+    bills = [t for t in weight if kind.get(t) == "identifier" and parse_bill(t)]
+
+    def more_specific(t: str) -> list[str]:
+        return [u for u in bills if u != t and compatible(t, u) and _known_parts(u) > _known_parts(t)]
+
+    targets = {}
+    for t in bills:
+        tops = [u for u in more_specific(t) if not more_specific(u)]
+        if len(tops) == 1:
+            targets[t] = tops[0]
+    for t, top in targets.items():
+        weight[top] += weight.pop(t)
+        seen = {c["lead_id"] for c in carriers[top]}
+        carriers[top] += [c for c in carriers.pop(t) if c["lead_id"] not in seen and not seen.add(c["lead_id"])]
+
+
 def top_pivots(data: dict[str, Any], n: int = 8) -> list[dict[str, Any]]:
     """Terms carried by tier 1/2 leads, weighted by the scores of the leads carrying them."""
     weight: Counter[str] = Counter()
@@ -99,6 +124,7 @@ def top_pivots(data: dict[str, Any], n: int = 8) -> list[dict[str, Any]]:
                 weight[term] += ld["score"] * w
                 carriers.setdefault(term, []).append(ld)
                 kind.setdefault(term, k)
+    _merge_bill_forms(weight, carriers, kind)
     ranked = [kv for kv in sorted(weight.items(), key=lambda kv: (-kv[1], kv[0]))
               if not (kind[kv[0]] == "entity" and is_generic_term(kv[0]))][:n]
     return [{"term": t, "weight": round(w, 1), "kind": kind[t], "carriers": carriers[t],
