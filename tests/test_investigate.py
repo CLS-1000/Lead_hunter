@@ -386,3 +386,40 @@ def test_pick_leads_defaults_to_four(cfg, store, client):
     assert yaml.safe_load((ROOT / "config" / "queries.yaml").read_text())["investigate"]["pick_leads"] == 4
     cfg["investigate"].pop("pick_leads")
     assert Investigation(cfg, store, client, "Acme Gateway", now=NOW).pick_leads_n == 4   # code default too
+
+
+# --- clue dedupe by bill identity -------------------------------------------------------------
+
+class BillFormsBackend:
+    """Round 1: Oregon pages naming HB 2052 with and without its session (and optionally another
+    session). Every page is on-target, so each bill form becomes a clue candidate."""
+    name = "bill-forms"
+
+    def __init__(self, sessions=("2023",)):
+        self.sessions = sessions
+
+    def search(self, query):
+        t = query.text.casefold()
+        if "zeta registry" not in t or "2052" in t:
+            return []
+        pages = [{"url": "https://cisa.gov/bare", "title": "Oregon Zeta Registry HB 2052",
+                  "snippet": "Oregon Zeta Registry: HB 2052 would create it.", "published_at": None}]
+        for s in self.sessions:
+            pages.append({"url": f"https://nvd.nist.gov/{s}", "title": f"Oregon Zeta Registry HB 2052 ({s})",
+                          "snippet": f"Oregon Zeta Registry under HB 2052 ({s}).", "published_at": None})
+        return pages
+
+
+def _bill_clues(cfg, store, sessions):
+    from collectors.search_client import SearchClient
+    client = SearchClient(BillFormsBackend(sessions), rate_limit_per_sec=0, sleep=lambda s: None)
+    _, st = run_inv(cfg, store, client, topic="Oregon Zeta Registry", clues_per_lead=10)
+    return sorted(c["term"] for c in st.clues if "2052" in c["term"])
+
+
+def test_bill_clue_without_session_is_dropped_when_one_session_form_exists(cfg, store):
+    assert _bill_clues(cfg, store, ("2023",)) == ["OR HB 2052 (2023)"]
+
+
+def test_bill_clue_forms_with_two_sessions_are_all_kept(cfg, store):
+    assert _bill_clues(cfg, store, ("2021", "2023")) == ["OR HB 2052", "OR HB 2052 (2021)", "OR HB 2052 (2023)"]
