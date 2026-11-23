@@ -29,7 +29,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--config", default="config/queries.yaml")
     p.add_argument("--mode", choices=["watchlist", "pivot", "investigate", "report-only"], default="watchlist")
     p.add_argument("--topic", help="investigate mode: the topic to investigate, in plain words")
-    p.add_argument("--pick-leads", type=int, help="investigate: leads followed after round 1 (default 3)")
+    p.add_argument("--pick-leads", type=int, help="investigate: leads followed after round 1 (default 4)")
     p.add_argument("--clues-per-lead", type=int, help="investigate: clues taken from each picked lead (default 3)")
     p.add_argument("--pick-clues", type=int, help="investigate: clues that get the two search paths (default 3)")
     p.add_argument("--top-pivots", type=int, default=5, metavar="N", help="pivot terms to expand in pivot mode")

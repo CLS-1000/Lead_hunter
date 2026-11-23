@@ -168,7 +168,7 @@ scoring:
 
 # Investigate mode: uv run run.py --mode investigate --topic "..."
 investigate:
-  pick_leads: 3        # round 1 -> how many leads to follow
+  pick_leads: 4        # round 1 -> how many leads to follow
   clues_per_lead: 3    # round 2 -> clues taken from each picked lead
   pick_clues: 3        # how many clues get the two search paths
   min_clue_carriers: 2 # a name clue must appear in at least this many usable (tier 1/2) leads
