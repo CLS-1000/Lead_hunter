@@ -34,6 +34,7 @@ Brave runs at 1 request per second (`search.brave.rate_limit_per_sec`), and the 
 - **OK** (exit 0): an engine that honours both quotes and `site:` answered.
 - **DEGRADED** (exit 2): only engines that ignore them answered, so quoted and `site:` queries return look-alike noise.
 - **FAIL** (exit 1): the request failed, or nothing usable came back.
+- **With `--backend brave`:** the check makes no retries, so it costs at most 2 requests. Brave says for each result whether it applied the query's operators (`search_operators_fallback`). Quotes count as honoured when at least 80% of the plain query's results say they were applied. `site:` counts as honoured when at least 80% of the operator query's results say so and sit on `.gov`. If a daily or monthly rate-limit window shows 0 remaining, a `QUOTA:` line says so.
 
 **Dropped results:** a result with no URL, or with a URL that has no host (a broken engine's redirect like `http:///go/v1/...`), can't carry provenance, so it's dropped. The run summary, `--check-search` and the ledger's `run_finished` event count the drops per engine, so an engine that breaks shows up instead of failing silently. A lead with an empty domain is refused by the store.
 

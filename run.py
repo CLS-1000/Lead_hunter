@@ -182,7 +182,8 @@ def check_search(cfg: dict, text: str, site_suffix: str = ".gov") -> int:
 
     name = cfg.get("search", {}).get("backend", "fixture")
     live_cfg = {**cfg, "search": {k: v for k, v in cfg.get("search", {}).items() if k != "cache"}}
-    client = SearchClient.from_config(live_cfg, max_retries=1)
+    # brave is metered: no retries, so the check costs at most 2 requests
+    client = SearchClient.from_config(live_cfg, max_retries=0 if name == "brave" else 1)
     b = client.backend
     plain_q = Query(query_id="check", topic_id="check", angle="entity", text=f'"{text}"')
     op_q = Query(query_id="check_site", topic_id="check", angle="entity", text=f'"{text}" site:{site_suffix}')
@@ -211,9 +212,15 @@ def check_search(cfg: dict, text: str, site_suffix: str = ".gov") -> int:
         print(f"  {r.rank:>2}. {r.title[:80]}\n      {r.url}  ({r.published_at or 'no date'})")
     print_dropped(client)
     print_rate_limit(client)
-    health = eh.engine_health(requested, text, site_suffix, bodies[0], bodies[1])
+    if name == "brave":
+        health = {"brave": eh.brave_health(site_suffix, bodies[0], bodies[1])}
+    else:
+        health = eh.engine_health(requested, text, site_suffix, bodies[0], bodies[1])
     print("\nengine health:")
     print(eh.format_health(health))
+    notes = eh.quota_notes(name, client.stats.get("rate_limit") or {})
+    for note in notes:
+        print(f"\nQUOTA: {note}")
     status, why = eh.verdict(health)
     print(f"\n{status}: {why}")
     return {"OK": 0, "DEGRADED": 2}.get(status, 1)

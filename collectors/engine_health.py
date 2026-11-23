@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 QUOTE_MIN = 0.5
 SITE_MIN = 0.8
+OPS_MIN = 0.8   # brave: share of results reporting search_operators_fallback == false
 
 
 def _engines(r: dict[str, Any]) -> list[str]:
@@ -71,6 +72,62 @@ def engine_health(requested: list[str], phrase: str, site_suffix: str,
         if x["op_usable"]:
             x["site"] = x["on_site"] / x["op_usable"] >= SITE_MIN
     return h
+
+
+def brave_health(site_suffix: str, plain: dict[str, Any], op: dict[str, Any]) -> dict[str, Any]:
+    """Brave Web Search answers for itself, and says per result whether it applied the query's
+    operators (`search_operators_fallback: false`) or fell back to plain words (true).
+    quotes: >= OPS_MIN of the plain query's results applied the operators.
+    site:   >= OPS_MIN of the operator query's results applied them AND sit on the suffix."""
+    suffix = site_suffix.lstrip(".")
+    x: dict[str, Any] = {"status": "answered", "reason": "", "usable": 0, "hostless": 0, "plain_usable": 0,
+                         "phrase_hits": 0, "op_usable": 0, "on_site": 0, "quotes": None, "site": None}
+    signal = {"plain": False, "op": False}
+    for which, body in (("plain", plain), ("op", op)):
+        for r in ((body or {}).get("web") or {}).get("results") or []:
+            host = urlsplit(str(r.get("url") or "")).hostname or ""
+            if not host:
+                x["hostless"] += 1
+                continue
+            x["usable"] += 1
+            fallback = r.get("search_operators_fallback")
+            signal[which] |= fallback is not None
+            if which == "plain":
+                x["plain_usable"] += 1
+                x["phrase_hits"] += fallback is False
+            else:
+                x["op_usable"] += 1
+                x["on_site"] += (fallback is False) and host.endswith(suffix)
+    if x["plain_usable"] and signal["plain"]:
+        x["quotes"] = x["phrase_hits"] / x["plain_usable"] >= OPS_MIN
+    if x["op_usable"] and signal["op"]:
+        x["site"] = x["on_site"] / x["op_usable"] >= OPS_MIN
+    if not (signal["plain"] or signal["op"]) and x["usable"]:
+        x["reason"] = "no search_operators_fallback signal in the response"
+    return x
+
+
+def quota_notes(name: str, rate_limit: dict[str, str]) -> list[str]:
+    """Plain-language lines for any day-or-longer rate-limit window showing 0 remaining."""
+    def csv(k: str) -> list[str]:
+        return [v.strip() for v in (rate_limit.get(k) or "").split(",") if v.strip()]
+    limit, remaining, reset = csv("x-ratelimit-limit"), csv("x-ratelimit-remaining"), csv("x-ratelimit-reset")
+    windows = []
+    for p in csv("x-ratelimit-policy"):
+        w = p.split("w=", 1)[1] if "w=" in p else ""
+        windows.append(int(w) if w.isdigit() else 0)
+    notes = []
+    for i, w in enumerate(windows):
+        if w < 86400 or i >= len(remaining) or remaining[i] != "0":
+            continue
+        label = {86400: "daily", 2592000: "monthly"}.get(w, f"{w}s")
+        when = ""
+        if i < len(reset) and reset[i].isdigit():
+            when = f", resets in {reset[i]}s ({int(reset[i]) / 86400:.1f} days)"
+        lim = f" (limit {limit[i]})" if i < len(limit) else ""
+        notes.append(f"{name} {label} window ({w}s): 0 requests remaining{lim}{when}. "
+                     f"Live runs may be refused until it resets.")
+    return notes
 
 
 def verdict(h: dict[str, dict[str, Any]]) -> tuple[str, str]:

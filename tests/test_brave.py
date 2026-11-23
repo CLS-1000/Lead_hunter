@@ -120,3 +120,53 @@ def test_rate_limit_headers_are_recorded_and_printed(brave, capsys):
     run.print_rate_limit(c)
     out = capsys.readouterr().out
     assert "rate limit" in out and "remaining 0, 1990" in out and FAKE_KEY not in out
+
+
+# --- commit 4: --check-search for brave --------------------------------------------------------
+
+GOV = [brave_result("https://www.oregonlegislature.gov/a", "Acme Gateway at the Legislature", "Acme Gateway"),
+       brave_result("https://sos.oregon.gov/b", "Acme Gateway filing", "Acme Gateway record")]
+
+
+def check(brave, capsys, monkeypatch=None):
+    import run
+    code = run.check_search(brave_cfg(brave), "Acme Gateway")
+    return code, capsys.readouterr().out
+
+
+def test_check_search_brave_ok_with_operators_applied_and_on_site(brave, capsys):
+    BraveStandin.results = GOV
+    code, out = check(brave, capsys)
+    assert code == 0 and "\nOK: brave honour" in out
+    assert [r["params"]["q"] for r in BraveStandin.seen] == ['"Acme Gateway"', '"Acme Gateway" site:.gov']
+    assert FAKE_KEY not in out
+
+
+def test_check_search_brave_degraded_when_operators_fall_back(brave, capsys):
+    BraveStandin.results = [brave_result(r["url"], r["title"], r["description"], fallback=True) for r in GOV]
+    code, out = check(brave, capsys)
+    assert code == 2 and "DEGRADED" in out
+
+
+def test_check_search_brave_degraded_when_site_is_ignored(brave, capsys):
+    BraveStandin.results = [brave_result("https://example.org/x", "Acme Gateway", "Acme Gateway"),
+                            brave_result("https://example.com/y", "Acme Gateway", "Acme Gateway")]
+    code, out = check(brave, capsys)
+    assert code == 2 and "DEGRADED" in out
+
+
+def test_check_search_brave_sends_at_most_two_requests_even_on_429(brave, capsys):
+    BraveStandin.script = [(429, {"x-ratelimit-remaining": "0, 10", "x-ratelimit-reset": "1, 600000"},
+                            {"type": "ErrorResponse"})] * 3
+    code, out = check(brave, capsys)
+    assert code == 1 and "FAIL" in out
+    assert len(BraveStandin.seen) == 1     # no retries in the check: it stops at the first failure
+
+
+def test_check_search_brave_says_plainly_when_the_monthly_window_is_at_zero(brave, capsys):
+    BraveStandin.results = GOV
+    BraveStandin.headers_200 = {"x-ratelimit-limit": "50, 0", "x-ratelimit-policy": "50;w=1, 0;w=2592000",
+                                "x-ratelimit-remaining": "49, 0", "x-ratelimit-reset": "1, 679684"}
+    code, out = check(brave, capsys)
+    assert "monthly window (2592000s): 0 requests remaining" in out
+    assert "resets in 679684s (7.9 days)" in out
