@@ -9,9 +9,10 @@ from __future__ import annotations
 import re
 from urllib.parse import unquote, urlsplit
 
-# Broken ligatures from PDF text extraction: the font's ligature glyph comes out as a Greek
-# letter or a pilcrow. Small and explicit on purpose; anything else is left as received.
-GLYPHS = {"Θ": "ti", "Σ": "tt", "¶": "'", "ﬁ": "fi", "ﬂ": "fl"}
+# Broken ligatures from PDF text extraction: the font's ligature glyph comes out as another
+# letter. Small and explicit on purpose; anything else is left as received. The Latin forms are
+# the ones the ledger actually holds (informaƟon, hƩps, aŌer); the Greek forms are kept too.
+GLYPHS = {"Θ": "ti", "Σ": "tt", "Ɵ": "ti", "Ʃ": "tt", "Ō": "ft", "¶": "'", "ﬁ": "fi", "ﬂ": "fl"}
 _GLYPH_RE = re.compile("|".join(map(re.escape, GLYPHS)))
 
 
