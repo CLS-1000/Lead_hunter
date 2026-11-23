@@ -69,14 +69,40 @@ def site_key(row: Any) -> str:
 
 
 TIER1_PER_SITE = 3
-SITE_RULE = f"tier 1: up to {TIER1_PER_SITE} per site, tier 2: one per site"
+SITE_RULE = f"tier 1 first, round-robin by site, up to {TIER1_PER_SITE} per site; then tier 2, one per site"
 
 
-def site_allows(picked_per_site: dict[str, int], row: Any) -> bool:
-    """Tier-1 (verified) leads may share a host up to TIER1_PER_SITE picks: a document repository
-    like OLIS keeps every bill's papers under one host. Tier 2 only on a host not picked yet."""
-    n = picked_per_site.get(site_key(row), 0)
-    return n < TIER1_PER_SITE if row["tier"] == TIER_1 else n == 0
+def tier_first_round_robin(items: list[Any], limit: int, candidates) -> list[tuple[Any, Any]]:
+    """Pick up to `limit` items, each standing on one candidate lead (`candidates(item)`, best first).
+    1. Tier 1 first, round-robin by site: every site's first tier-1 pick before any site's second,
+       up to TIER1_PER_SITE per site; within a pass, in the items' own (score) order.
+    2. Only if picks remain: tier 2, one per site, on sites with no pick yet, in order.
+    So a tier-2 lead is never picked while an unpicked tier-1 lead is still allowed."""
+    sites: dict[str, int] = {}
+    out: list[tuple[Any, Any]] = []
+    used: set[int] = set()
+    for n in range(TIER1_PER_SITE):
+        for i, item in enumerate(items):
+            if len(out) >= limit:
+                return out
+            if i in used:
+                continue
+            lead = next((c for c in candidates(item) if c["tier"] == TIER_1 and sites.get(site_key(c), 0) == n), None)
+            if lead is not None:
+                used.add(i)
+                sites[site_key(lead)] = n + 1
+                out.append((item, lead))
+    for i, item in enumerate(items):
+        if len(out) >= limit:
+            break
+        if i in used:
+            continue
+        lead = next((c for c in candidates(item) if c["tier"] != TIER_1 and site_key(c) not in sites), None)
+        if lead is not None:
+            used.add(i)
+            sites[site_key(lead)] = 1
+            out.append((item, lead))
+    return out
 
 
 def _fold(phrase: str) -> str:
@@ -270,13 +296,8 @@ class Investigation:
                 if row["tier"] in TIER_ORDER and row["lead_id"] not in followed]
         rows.sort(key=lambda x: (TIER_ORDER[x["tier"]], -x["score"], x["hop"], x["lead_id"]))
         picked: list[dict[str, Any]] = []
-        sites: dict[str, int] = {}
-        for row in rows:  # one site can't fill the round; verified documents can share one
-            if len(picked) >= self.pick_leads_n:
-                break
-            if not site_allows(sites, row):
-                continue
-            sites[site_key(row)] = sites.get(site_key(row), 0) + 1
+        order = tier_first_round_robin(rows, self.pick_leads_n, lambda row: [row])
+        for row, _ in order:
             rank = len(picked) + 1
             reason = (f"#{rank} of {len(rows)} usable leads not yet followed ({SITE_RULE}): {row['tier']}, "
                       f"score {row['score']:.1f}" + (f", found at hop {row['hop']}" if row["hop"] else ""))
@@ -394,15 +415,11 @@ class Investigation:
             scored.append((0 if new else 1, TIER_ORDER[best["tier"]], -best["score"], order, q, ranked, len(new)))
         scored.sort(key=lambda x: x[:4])
         picked: list[dict[str, Any]] = []
-        sites: dict[str, int] = {}
-        for *_, q, ranked, n_new in scored:
-            if len(picked) >= self.pick_clues_n:
-                break
-            # one lead per site: a clue stands on its best finding from a site no earlier pick used
-            best = next((r for r in ranked if site_allows(sites, r)), None)
-            if best is None:
-                continue  # everything it found is on sites already picked; not followed
-            sites[site_key(best)] = sites.get(site_key(best), 0) + 1
+        # A clue stands on one finding: its best tier-1 finding while tier-1 picks are being made,
+        # else its best tier-2 one (new findings first within each, as ranked).
+        items = [(q, ranked, n_new) for *_, q, ranked, n_new in scored]
+        order = tier_first_round_robin(items, self.pick_clues_n, lambda it: it[1])
+        for (q, _, n_new), best in order:
             rank = len(picked) + 1
             reason = (f"#{rank} of {len(scored)} clues with usable evidence (of {len(clue_qs)} searched): "
                       f"{n_new} new finding(s), best {best['tier']} at score {best['score']:.1f} "

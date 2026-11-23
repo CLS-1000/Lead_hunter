@@ -217,7 +217,8 @@ def test_one_lead_per_site_in_each_pick_round(cfg, store):
         on_host = [b for b in best if b["domain"] == host]
         assert len(on_host) <= 3                                             # tier 1: up to 3 per site
         assert all(b["tier"] == TIER_1 for b in on_host) or len(on_host) == 1  # tier 2: one per site
-    assert all(c["reason"].endswith("(tier 1: up to 3 per site, tier 2: one per site)") for c in st.picked_clues)
+    assert all(c["reason"].endswith("(tier 1 first, round-robin by site, up to 3 per site; then tier 2, one per site)")
+               for c in st.picked_clues)
 
 
 def test_finished_at_is_the_real_finish_time_not_the_pinned_now(cfg, store, client):
@@ -285,7 +286,7 @@ def test_tier1_leads_share_a_host_up_to_three_tier2_keeps_one_per_site(cfg, stor
     assert all(picked[u] == TIER_1 for u in cisa)
     assert picked.get("https://nvd.nist.gov/x") == TIER_2                # tier 2 on a fresh host
     assert "https://cisa.gov/plain" not in picked and len(picked) == 4   # tier 2 on a host already picked
-    assert all("tier 1: up to 3 per site" in p["reason"] for p in st.picked_leads)
+    assert all("round-robin by site, up to 3 per site" in p["reason"] for p in st.picked_leads)
 
 
 
@@ -320,3 +321,60 @@ def test_boilerplate_names_are_never_searched_as_clues(cfg, store):
     terms = {c["term"] for c in st.clues}
     assert "Marlow Systems" in terms
     assert not [t for t in terms if inv._is_boilerplate(t)], terms
+
+
+# --- round-robin by host: each tier-1 host gets a pick before any host gets a second -------------
+
+class TwoVerifiedHostsBackend:
+    """Like OLIS x3 + DFR x1: three tier-1 docs on one host, one lower-scoring tier-1 doc on another."""
+    name = "two-hosts"
+
+    def search(self, query):
+        if "zeta registry" not in query.text.casefold():
+            return []
+        repo = [{"url": f"https://cisa.gov/p{i}", "title": f"Zeta Registry HB {10*i+1} HB {10*i+2} HB {10*i+3}",
+                 "snippet": f"Zeta Registry record {i} from the repository", "published_at": "2026-11-20T00:00:00Z"}
+                for i in range(1, 4)]
+        return repo + [{"url": "https://nvd.nist.gov/one", "title": "Zeta Registry HB 99",
+                        "snippet": "Zeta Registry agency page", "published_at": "2026-11-20T00:00:00Z"}]
+
+
+def test_round_robin_by_host_gives_the_second_tier1_host_a_pick(cfg, store):
+    from collectors.search_client import SearchClient
+    client = SearchClient(TwoVerifiedHostsBackend(), rate_limit_per_sec=0, sleep=lambda s: None)
+    _, st = run_inv(cfg, store, client, topic="Zeta Registry", pick_leads=3)
+    leads = {r["normalized_url"]: r for r in store.db.execute("SELECT * FROM leads WHERE hop=0")}
+    other = leads["https://nvd.nist.gov/one"]
+    repo = [r for u, r in leads.items() if u.startswith("https://cisa.gov/")]
+    assert other["tier"] == TIER_1 and all(r["tier"] == TIER_1 for r in repo)
+    assert all(other["score"] < r["score"] for r in repo)       # by score alone it would be left out
+    picked = [store.get_lead(p["lead_id"])["normalized_url"] for p in st.picked_leads]
+    assert "https://nvd.nist.gov/one" in picked and len(picked) == 3
+    assert picked[1] == "https://nvd.nist.gov/one"              # second pick: the other host's first
+
+
+def test_tier2_is_never_picked_while_an_available_tier1_lead_is_unpicked(cfg, store):
+    from collections import Counter
+    from collectors.search_client import SearchClient
+    from pipeline.investigate import TIER1_PER_SITE
+    # cisa.gov: four tier-1 docs + a tier-2 page; nvd.nist.gov: a tier-2 page
+    client = SearchClient(VerifiedRepoBackend(), rate_limit_per_sec=0, sleep=lambda s: None)
+    _, st = run_inv(cfg, store, client, topic="Zeta Registry", pick_leads=6)
+    order = [store.get_lead(p["lead_id"]) for p in st.picked_leads]
+    tiers = [r["tier"] for r in order]
+    assert tiers == sorted(tiers, key=lambda t: t != TIER_1)             # every tier-1 pick before any tier 2
+    picked_ids = {r["lead_id"] for r in order}
+    per_host = Counter(r["domain"] for r in order if r["tier"] == TIER_1)
+    if TIER_2 in tiers:
+        unpicked_t1 = [r for r in store.db.execute("SELECT * FROM leads WHERE hop=0 AND tier=?", (TIER_1,))
+                       if r["lead_id"] not in picked_ids]
+        assert all(per_host[r["domain"]] >= TIER1_PER_SITE for r in unpicked_t1)   # only cap-blocked ones left
+    assert [r["normalized_url"] for r in order][-1] == "https://nvd.nist.gov/x"   # tier 2 on a fresh site, last
+
+
+def test_clue_picks_take_tier1_findings_before_tier2(cfg, store):
+    from collectors.search_client import SearchClient
+    client = SearchClient(OneSiteBackend(), rate_limit_per_sec=0, sleep=lambda s: None)
+    _, st = run_inv(cfg, store, client, topic="Zeta Registry", pick_leads=3, clues_per_lead=5, pick_clues=10)
+    tiers = [store.get_lead(c["best_lead_id"])["tier"] for c in st.picked_clues]
+    assert tiers and tiers == sorted(tiers, key=lambda t: t != TIER_1)
