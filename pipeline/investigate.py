@@ -191,6 +191,16 @@ class InvestigationStats:
         }
 
 
+def _has_one_session_form(value: str, pool: set[str]) -> bool:
+    """A bill clue with no session is the same bill as a session form when exactly one session
+    of it is in play. Two or more sessions: it could be either, so it stays (no guessing)."""
+    p = parse_bill(value)
+    if not p or p[2] is not None:
+        return False
+    sessions = {parse_bill(v)[2] for v in pool if parse_bill(v)[2] and compatible(value, v)}
+    return len(sessions) == 1
+
+
 class Investigation:
     def __init__(self, cfg: dict[str, Any], store: Store, client: SearchClient, topic: str, *,
                  now: datetime | None = None, pick_leads: int | None = None, clues_per_lead: int | None = None,
@@ -318,13 +328,18 @@ class Investigation:
         skip = self._topic_terms() | {"local-file"}
         out: list[Query] = []
         taken: set[str] = set()
+        rows_terms = []
         for lead in picked:
-            row = self.store.get_lead(lead["lead_id"])
-            terms = list(self.store.db.execute(
+            rows_terms.append((lead, self.store.get_lead(lead["lead_id"]), list(self.store.db.execute(
                 """SELECT t.term_type, t.term_value,
                           (SELECT COUNT(*) FROM lead_terms x WHERE x.term_type=t.term_type
                              AND x.term_value=t.term_value) AS carriers
-                   FROM lead_terms t WHERE t.lead_id=?""", (lead["lead_id"],)))
+                   FROM lead_terms t WHERE t.lead_id=?""", (lead["lead_id"],)))))
+        bill_pool = {t["term_value"] for *_, terms in rows_terms for t in terms
+                     if t["term_type"] == "identifier" and parse_bill(t["term_value"])}
+        bill_pool |= {r[0] for r in self.store.db.execute(  # as written: issued terms are casefolded
+            "SELECT term_value FROM pivots WHERE term_type LIKE 'clue_%'") if parse_bill(r[0])}
+        for lead, row, terms in rows_terms:
             order = {"identifier": 0, "entity": 1, "domain": 2}
             terms.sort(key=lambda x: (order.get(x["term_type"], 9), -x["carriers"], x["term_value"]))
             n = 0
@@ -334,6 +349,8 @@ class Investigation:
                 if key in skip or key in taken or key in issued_terms or (
                         parse_bill(value) and any(compatible(value, t) for t in self.topic["identifiers"])):
                     continue
+                if kind == "identifier" and _has_one_session_form(value, bill_pool):
+                    continue  # 'OR HB 2052' when 'OR HB 2052 (2023)' is the only session seen: same bill
                 if kind == "domain" and value == row["domain"]:
                     continue  # the lead's own site isn't a clue; sites it *mentions* are
                 if kind == "entity" and (_fold(value) in self.clue_stop or self._is_boilerplate(value) or

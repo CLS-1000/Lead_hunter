@@ -113,6 +113,7 @@ There's no config to edit: the topic itself becomes the watchlist entry. A resul
 - **Session:** taken from OLIS paths (`/2023R1/`, `/2020S1/`), from "2023 Regular Session" or "Oregon Laws 2023", or from a year right after the bill, as in `HB 4017 (2026)`.
 - **State:** taken from the host (`oregonlegislature.gov`, `*.or.us`), or from the text when it names exactly one state.
 - **Matching:** the same number with two different known sessions is two different bills. A clue `OR HB 4017 (2022)` doesn't match a 2016 page about another HB 4017. A bill clue is searched with its session year: `"HB 4017" Oregon 2022`.
+- **Clue dedupe:** clues are deduped by bill identity, not by spelling. When a bill shows up both without a session (`OR HB 2052`) and with exactly one session (`OR HB 2052 (2023)`), only the session form is searched. With two different sessions in play, every form is kept, since the bare one could be either.
 
 **Code citations:** Oregon Administrative Rules and Oregon Revised Statutes are identifiers too, normalized like bills:
 - **Rules:** `OAR 441-840` (a division) and `OAR 441-840-0010` (a rule). Also read from `Or. Admin. R./Code`, and from "Chapter 441, Division 840".
