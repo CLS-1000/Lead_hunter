@@ -17,7 +17,7 @@ cd ../..
 uv run run.py --backend searxng --check-search
 ```
 
-Once the check passes, set `search.backend: searxng` in `config/queries.yaml`, or keep passing `--backend searxng`.
+The check prints per-engine health and ends with **OK**, **DEGRADED** or **FAIL**. Only run investigations on OK; DEGRADED means the answering engines ignore quotes and `site:`. Once the check passes, set `search.backend: searxng` in `config/queries.yaml`, or keep passing `--backend searxng`.
 
 Troubleshooting:
 - **HTTP 403:** `json` is missing from `search.formats` in `settings.yml`. Add it, then run `docker compose restart`.

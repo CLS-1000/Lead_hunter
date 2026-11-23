@@ -24,6 +24,13 @@ uv run run.py --backend searxng --check-search
 uv run run.py --backend searxng --mode investigate --topic "your topic"
 ```
 
+**Search health:** `--check-search [PHRASE]` sends two live queries, bypassing the cache: `"PHRASE"` and `"PHRASE" site:.gov`. It prints a table of the engines you asked SearXNG for, then a verdict:
+
+- **Per engine:** answered, failed (with SearXNG's reason: CAPTCHA, access denied, too many requests) or silent (asked for but never reported, such as an engine that's `inactive` in SearXNG's settings). Plus usable and hostless result counts, and whether it honours quotes (at least half of its results contain the phrase) and `site:` (at least 80% are on `.gov`).
+- **OK** (exit 0): an engine that honours both quotes and `site:` answered.
+- **DEGRADED** (exit 2): only engines that ignore them answered, so quoted and `site:` queries return look-alike noise.
+- **FAIL** (exit 1): the request failed, or nothing usable came back.
+
 **Dropped results:** a result with no URL, or with a URL that has no host (a broken engine's redirect like `http:///go/v1/...`), can't carry provenance, so it's dropped. The run summary, `--check-search` and the ledger's `run_finished` event count the drops per engine, so an engine that breaks shows up instead of failing silently. A lead with an empty domain is refused by the store.
 
 **Search cache (replayable runs):** live search results change from minute to minute, so record them once and replay them:

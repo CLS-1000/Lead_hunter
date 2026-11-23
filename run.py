@@ -163,26 +163,49 @@ def print_dropped(client: SearchClient) -> None:
         print(f"  search dropped {sum(per.values())} result(s), {labels.get(reason, reason)}: {detail}")
 
 
-def check_search(cfg: dict, text: str) -> int:
-    from collectors.search_client import PermanentSearchError, TransientSearchError
+def check_search(cfg: dict, text: str, site_suffix: str = ".gov") -> int:
+    """Live health check, never through the search cache: the phrase in quotes, then the phrase
+    + site:<suffix>. Prints per-engine health and OK / DEGRADED / FAIL (exit 0 / 2 / 1)."""
+    import collectors.engine_health as eh
+    from collectors.search_client import PermanentSearchError, TransientSearchError, normalize_results
     from pipeline.models import Query
 
     name = cfg.get("search", {}).get("backend", "fixture")
-    client = SearchClient.from_config(cfg, max_retries=1)
+    live_cfg = {**cfg, "search": {k: v for k, v in cfg.get("search", {}).items() if k != "cache"}}
+    client = SearchClient.from_config(live_cfg, max_retries=1)
+    b = client.backend
+    plain_q = Query(query_id="check", topic_id="check", angle="entity", text=f'"{text}"')
+    op_q = Query(query_id="check_site", topic_id="check", angle="entity", text=f'"{text}" site:{site_suffix}')
+    bodies, results, requested = [], [], []
     try:
-        results = client.search(Query(query_id="check", topic_id="check", angle="entity", text=f'"{text}"'))
+        for q in (plain_q, op_q):
+            if all(hasattr(b, m) for m in ("request_for", "execute", "results_from")):
+                req = b.request_for(q)
+                requested = [e for e in str(req["params"].get("engines", "")).split(",") if e]
+                body = client._with_retries(lambda req=req: b.execute(req))
+                bodies.append(body if isinstance(body, dict) else {"results": body})
+                results.append(normalize_results(b.results_from(body), client.max_results, {"source": "live"},
+                                                 client.stats["dropped"]))
+            else:  # a custom backend without the request/response split: no per-engine detail
+                results.append(client.search(q))
+                bodies.append({"results": []})
     except (PermanentSearchError, TransientSearchError) as exc:
-        print(f"[{name}] FAILED: {exc}")
+        print(f"[{name}] FAIL: {exc}")
         if "refused" in str(exc).lower():
             print("  Nothing is listening there. For SearXNG: cd deploy/searxng && docker compose up -d")
         return 1
-    print(f"[{name}] {'OK' if results else 'EMPTY'}: {len(results)} result(s) for \"{text}\"")
-    for r in results[:5]:
+
+    print(f"[{name}] {len(results[0])} usable result(s) for {plain_q.text}, "
+          f"{len(results[1])} for {op_q.text}")
+    for r in results[0][:5]:
         print(f"  {r.rank:>2}. {r.title[:80]}\n      {r.url}  ({r.published_at or 'no date'})")
     print_dropped(client)
-    if not results:
-        print("  Backend answered but returned nothing. For SearXNG, check its engines are enabled and not rate-limited.")
-    return 0 if results else 1
+    health = eh.engine_health(requested, text, site_suffix, bodies[0], bodies[1])
+    print("\nengine health:")
+    print(eh.format_health(health))
+    status, why = eh.verdict(health)
+    print(f"\n{status}: {why}")
+    return {"OK": 0, "DEGRADED": 2}.get(status, 1)
 
 
 if __name__ == "__main__":
