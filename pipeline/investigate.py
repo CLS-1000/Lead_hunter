@@ -20,7 +20,7 @@ from __future__ import annotations
 import copy
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from collectors.search_client import SearchClient
@@ -196,7 +196,9 @@ class Investigation:
         st.paths = [{"query_id": q.query_id, "term": q.term, "path": q.angle.removeprefix("path_"),
                      "text": q.text} for q in path_qs]
 
-        self.store.append("run_finished", {"finished_at": r.now_iso, "stats": st.as_dict(),
+        # finished_at is the wall clock: "now" may be pinned (--now, replays) for scoring only
+        finished = datetime.now(UTC).replace(microsecond=0).isoformat()
+        self.store.append("run_finished", {"finished_at": finished, "stats": st.as_dict(),
                                            "search": {"dropped": r.client.stats.get("dropped", {})}}, rid)
         return st
 

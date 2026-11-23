@@ -214,3 +214,12 @@ def test_one_lead_per_site_in_each_pick_round(cfg, store):
     clue_sites = [store.get_lead(c["best_lead_id"])["domain"] for c in st.picked_clues]
     assert len(clue_sites) == len(set(clue_sites)) == 2          # 3 clues with evidence, 2 sites -> 2 picks
     assert all(c["reason"].endswith("(one per site)") for c in st.picked_clues)
+
+
+def test_finished_at_is_the_real_finish_time_not_the_pinned_now(cfg, store, client):
+    from datetime import UTC, datetime
+    before = datetime.now(UTC).replace(microsecond=0)
+    inv, _ = run_inv(cfg, store, client)            # "now" pinned to NOW, in the past
+    row = store.db.execute("SELECT started_at, finished_at FROM runs WHERE run_id=?", (inv.runner.run_id,)).fetchone()
+    assert row["started_at"] == NOW.isoformat()      # scoring time stays pinned
+    assert datetime.fromisoformat(row["finished_at"]) >= before > NOW
