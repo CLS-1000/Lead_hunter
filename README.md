@@ -116,7 +116,7 @@ There's no config to edit: the topic itself becomes the watchlist entry. A resul
 
 **Bill numbers:** every state has an HB 4017. When the topic names a US state, bill clues are searched with the state (`"HB 4017" Oregon`), and a hit that's on-target only through a bill number must show the state: in its text, its URL (`oregonlegislature.gov`) or as a state host (`*.or.us`).
 
-**Clue filter:** a name clue is skipped when it's a generic page verb (`Opt Out`, `Look Up`, `Sign Up`, `Learn More`, `Read More` and similar; `investigate.clue_stop_phrases`), or when fewer than `investigate.min_clue_carriers` (2) usable leads mention it.
+**Clue filter:** a name clue is skipped when it's made only of the topic's own words (`Data Brokers` for an Oregon data broker topic, since every significant word starts with a topic word), when it's a generic page verb (`Opt Out`, `Look Up`, `Sign Up`, `Learn More`, `Read More` and similar; `investigate.clue_stop_phrases`), or when fewer than `investigate.min_clue_carriers` (2) usable leads mention it.
 
 **Picks:** every pick is a fixed rule written to the ledger with its reason. A clue with nothing behind it is not followed. Each pick round takes at most one lead per site: a site already picked is skipped, and a clue stands on its best finding from a site no earlier clue used.
 

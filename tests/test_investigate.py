@@ -223,3 +223,32 @@ def test_finished_at_is_the_real_finish_time_not_the_pinned_now(cfg, store, clie
     row = store.db.execute("SELECT started_at, finished_at FROM runs WHERE run_id=?", (inv.runner.run_id,)).fetchone()
     assert row["started_at"] == NOW.isoformat()      # scoring time stays pinned
     assert datetime.fromisoformat(row["finished_at"]) >= before > NOW
+
+
+# --- name clues made only of topic words are skipped -------------------------------------------
+
+def test_only_topic_words_detection(cfg, store, client):
+    inv = Investigation(cfg, store, client, "Oregon data broker registry", now=NOW)
+    for name in ("Data Broker", "Data Brokers", "Oregon Data Broker", "The Data Registry"):
+        assert inv._only_topic_words(name), name
+    for name in ("Data Axle", "Marlow Systems", "Broker Tracker"):
+        assert not inv._only_topic_words(name), name
+
+
+class TopicWordsBackend:
+    """Round 1: two pages that both name "Registry Zeta" (only topic words) and "Marlow Systems"."""
+    name = "topic-words"
+
+    def search(self, query):
+        if "zeta registry" not in query.text.casefold():
+            return []
+        return [{"url": f"https://cisa.gov/{i}", "title": f"Zeta Registry {i}", "published_at": None,
+                 "snippet": f"Zeta Registry page {i}. Registry Zeta again. Marlow Systems filed it."} for i in "ab"]
+
+
+def test_name_clue_made_only_of_topic_words_is_never_searched(cfg, store):
+    from collectors.search_client import SearchClient
+    client = SearchClient(TopicWordsBackend(), rate_limit_per_sec=0, sleep=lambda s: None)
+    _, st = run_inv(cfg, store, client, topic="Zeta Registry", clues_per_lead=10)
+    terms = {c["term"] for c in st.clues}
+    assert "Marlow Systems" in terms and "Registry Zeta" not in terms

@@ -292,9 +292,9 @@ class Investigation:
                     continue
                 if kind == "domain" and value == row["domain"]:
                     continue  # the lead's own site isn't a clue; sites it *mentions* are
-                if kind == "entity" and (_fold(value) in self.clue_stop or
+                if kind == "entity" and (_fold(value) in self.clue_stop or self._only_topic_words(value) or
                                          self._usable_carriers(value) < self.min_clue_carriers):
-                    continue  # a generic verb phrase, or a name only one usable lead mentions
+                    continue  # generic verb phrase, just the topic's own words, or named by one usable lead
                 taken.add(key)
                 text = self._clue_text(kind, value)
                 out.append(Query(query_id=f"{self.inv_id}:clue_{kind}:{short_id(kind, value, n=8)}",
@@ -304,6 +304,13 @@ class Investigation:
                 if n >= self.clues_per_lead:
                     break
         return out
+
+    def _only_topic_words(self, name: str) -> bool:
+        """'Data Brokers' for the topic 'Oregon data broker registry': every significant word of the
+        name starts with a topic word, so searching it only repeats the topic."""
+        topic = [w.casefold() for w in self.topic["all_words"]]
+        words = [w.casefold() for w in WORD_RE.findall(name) if _significant(w)]
+        return all(any(w.startswith(t) for t in topic) for w in words)
 
     def _usable_carriers(self, entity: str) -> int:
         """Usable (tier 1/2) leads in this investigation that mention this name."""
