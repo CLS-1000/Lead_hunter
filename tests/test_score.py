@@ -114,3 +114,45 @@ def test_scoring_is_deterministic(cfg):
     results = [score_lead(lead, ctx, topic, cfg, NOW) for _ in range(5)]
     assert len({(r.score, r.tier, r.reasons) for r in results}) == 1
     assert 0 <= results[0].score <= 100
+
+
+# --- investigations: a clue/path term alone doesn't make a hit on-target -------------------
+
+def inv_lead(cfg, topic, url, title, snippet=""):
+    from tests.helpers import make_record as mk
+    return extract_lead(mk(url, title=title, snippet=snippet, topic_id=topic["id"]), topic, cfg)
+
+
+def test_clue_term_needs_a_topic_word_in_an_investigation(cfg):
+    from pipeline.investigate import topic_from_text
+    cfg = flat_cfg(cfg)
+    topic = topic_from_text("Oregon data broker registry", cfg)
+    ctx = ScoringContext(extra_terms=("Opt Out",))
+
+    def reason(title, snippet=""):
+        return score_lead(inv_lead(cfg, topic, "https://data.cms.gov/x", title, snippet), ctx, topic, cfg, NOW).reasons[0]
+
+    assert reason("Medicare Opt Out Affidavits", "provider list").startswith("off_target")   # clue term only
+    assert not reason("Opt Out", "how to leave Oregon mailing lists").startswith("off_target")  # + "Oregon"
+    assert not reason("Opt Out of brokers").startswith("off_target")      # word start: 'brokers' has 'broker'
+    assert reason("Opt Out of metadata sharing").startswith("off_target")  # 'metadata' isn't the word 'data'
+    assert reason("Oregon registry news").startswith("off_target")         # topic words without the clue term
+
+
+
+@pytest.mark.parametrize("host,primary", [
+    ("secure.sos.state.or.us", True), ("www4.cbs.state.or.us", True), ("doj.state.or.us", True),
+    ("state.or.us", True), ("agency.state.ny.us", True),
+    ("state.oregon.us", False), ("notstate.or.us", False), ("state.or.us.example.com", False), ("or.us", False),
+])
+def test_state_us_hosts_are_government(cfg, host, primary):
+    cred = credibility(host, cfg)
+    assert (cred == cfg["credibility"]["verification_primary_default"]) is primary
+    assert primary or cred == cfg["credibility"]["default"]
+
+
+def test_state_us_pattern_is_on_by_default_and_table_still_wins(cfg):
+    del cfg["credibility"]["primary_host_patterns"]
+    assert credibility("doj.state.or.us", cfg) == 0.95
+    cfg["credibility"]["domains"]["doj.state.or.us"] = 0.7   # an explicit table entry beats the pattern
+    assert credibility("doj.state.or.us", cfg) == 0.7

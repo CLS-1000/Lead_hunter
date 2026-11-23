@@ -16,8 +16,10 @@ search:
   backend: fixture
   searxng:
     endpoint: "http://127.0.0.1:8080/search"
-    # extra_params: {format: json, safesearch: 0, language: en}   # defaults shown; override here
-    # extra_params: {format: json, safesearch: 0, engines: "google,bing,duckduckgo"}
+    # extra_params replaces the defaults ({format: json, safesearch: 0}) as a whole: keep
+    # format: json in it or SearXNG answers 403. Several engines, so one throttled upstream
+    # (CAPTCHA, access denied) doesn't empty a search.
+    extra_params: {format: json, safesearch: 0, engines: "google,bing,brave,mojeek,duckduckgo"}
   fixture_path: config/fixtures/sample_results.json
   http:
     endpoint: "http://localhost:8080/search"   # your local or hosted search API
@@ -63,6 +65,7 @@ query_angles:
   site:       'site:{domain} "{entity}"'
   delta:      '"{entity}" after:{since}'
   official:   '"{entity}" site:.gov'
+  official_words: '{terms} site:.gov'   # investigate: topic words unquoted, e.g. Oregon "data broker" registry
 delta_window_days: 7
 
 watchlist:
@@ -133,6 +136,8 @@ credibility:
     pastebin.com: 0.15
   # Any domain ending with one of these is treated as government/primary.
   primary_suffixes: [".gov", ".mil", ".gov.uk", ".europa.eu"]
+  # Hosts matching any of these regexes are also government/primary (US state domains: *.state.or.us).
+  primary_host_patterns: ['(?:^|\.)state\.[a-z]{2}\.us$']
   verification_primary_default: 0.95   # credibility for unlisted primary-suffix domains
   # Local documents you placed on disk yourself.
   file_scheme_credibility: 0.5
@@ -162,8 +167,11 @@ investigate:
   pick_leads: 3        # round 1 -> how many leads to follow
   clues_per_lead: 3    # round 2 -> clues taken from each picked lead
   pick_clues: 3        # how many clues get the two search paths
+  min_clue_carriers: 2 # a name clue must appear in at least this many usable (tier 1/2) leads
+  # clue_stop_phrases: [...]   # generic verb phrases never used as clues; default list in pipeline/investigate.py
   paths:               # round 3 templates; {term} = clue, {topic} = your topic
     primary: '"{term}" (site:.gov OR filetype:pdf)'
+    primary_bill: '"{term}" {state} (site:.gov OR filetype:pdf)'   # bill clue, topic names a US state
     corroboration: '"{term}" {topic}'
     primary_domain: 'site:{term} filetype:pdf'
 

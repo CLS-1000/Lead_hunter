@@ -71,6 +71,8 @@ def build_watchlist_queries(cfg: dict[str, Any], now: datetime) -> list[Query]:
                     (angle, f"{d}|{e}", {"domain": d, "entity": e})
                     for d in topic.get("target_domains", []) for e in entities
                 ]
+            elif angle == "official_words" and topic.get("official_terms"):
+                expansions.append((angle, topic["official_terms"], {"terms": topic["official_terms"]}))
             elif angle == "delta":
                 expansions += [(angle, e, {"entity": e, "since": since}) for e in entities]
         for angle, term, values in expansions:

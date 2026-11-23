@@ -110,3 +110,107 @@ def test_investigation_survives_index_rebuild(cfg, store, client):
     before = json.dumps(build_web(store, inv.inv_id), sort_keys=True, default=str)
     store.rebuild_index()
     assert json.dumps(build_web(store, inv.inv_id), sort_keys=True, default=str) == before
+
+
+# --- fix 4: round-1 official-site search uses the topic's words unquoted -----------------
+
+def round1_queries(cfg, topic_text):
+    from pipeline.config import build_watchlist_queries
+    t = topic_from_text(topic_text, cfg)
+    return {q.angle: q.text for q in build_watchlist_queries({**cfg, "watchlist": [t]}, NOW)}
+
+
+def test_official_search_uses_unquoted_topic_words(cfg):
+    qs = round1_queries(cfg, "Oregon data broker registry")
+    assert qs["official_words"] == "Oregon data broker registry site:.gov"
+    assert "official" not in qs                          # the exact-phrase .gov search is replaced
+    assert qs["entity"] == '"Oregon data broker registry"'  # the other angles keep the exact phrase
+
+
+def test_official_search_keeps_quoted_phrases_and_multi_word_states(cfg):
+    assert round1_queries(cfg, 'Oregon "data broker" registry')["official_words"] == \
+        'Oregon "data broker" registry site:.gov'
+    assert round1_queries(cfg, "the New York data broker law")["official_words"] == \
+        '"New York" data broker law site:.gov'          # stopword dropped, state kept whole
+
+
+def test_quotes_in_topic_only_group_words(cfg):
+    a, b = topic_from_text("Oregon data broker registry", cfg), topic_from_text('Oregon "data broker" registry', cfg)
+    assert a["id"] == b["id"] and a["entities"] == b["entities"] and a["all_words"] == b["all_words"]
+
+
+# --- fix 5: clue filter -----------------------------------------------------------------
+
+class TinyBackend:
+    """Two on-target .gov pages for round 1; nothing for anything else."""
+    name = "tiny"
+    PAGES = [
+        {"url": "https://cisa.gov/a", "title": "Zeta Registry notice", "published_at": None,
+         "snippet": "Zeta Registry update. Opt Out of mailings. Marlow Systems filed HB 12. Quill Partners also."},
+        {"url": "https://cisa.gov/b", "title": "Zeta Registry filing", "published_at": None,
+         "snippet": "Zeta Registry again. Opt Out here. Marlow Systems filed a second time."},
+    ]
+
+    def search(self, query):
+        return [dict(p) for p in self.PAGES] if "zeta registry" in query.text.casefold() else []
+
+
+def test_clue_filter_drops_stop_phrases_and_single_carrier_names(cfg, store):
+    from collectors.search_client import SearchClient
+    client = SearchClient(TinyBackend(), rate_limit_per_sec=0, sleep=lambda s: None)
+    _, st = run_inv(cfg, store, client, topic="Zeta Registry", clues_per_lead=10)
+    terms = {c["term"] for c in st.clues}
+    assert "Marlow Systems" in terms     # named in 2 usable leads
+    assert "Quill Partners" not in terms  # named in only 1
+    assert "Opt Out" not in terms         # in 2 leads, but a stop phrase
+    assert "HB 12" in terms               # identifiers aren't subject to the name filter
+
+
+def test_clue_filter_is_configurable(cfg, store):
+    from collectors.search_client import SearchClient
+    cfg["investigate"]["min_clue_carriers"] = 1
+    cfg["investigate"]["clue_stop_phrases"] = []
+    client = SearchClient(TinyBackend(), rate_limit_per_sec=0, sleep=lambda s: None)
+    _, st = run_inv(cfg, store, client, topic="Zeta Registry", clues_per_lead=10)
+    assert {"Quill Partners", "Opt Out"} <= {c["term"] for c in st.clues}
+
+
+# --- fix 6: at most one lead per site in each pick round -------------------------------
+
+class OneSiteBackend:
+    """Round 1: three pages on cisa.gov and one on nvd.nist.gov. Clue searches: HB 12 and HB 14
+    find only cisa.gov pages, HB 13 finds one on cisa.gov and one on nvd.nist.gov."""
+    name = "one-site"
+
+    @staticmethod
+    def page(url, extra=""):
+        # text differs per URL, or a second site's copy would be discarded as a mirror
+        return {"url": url, "title": f"Zeta Registry {extra}".strip(), "published_at": None,
+                "snippet": f"Zeta Registry record {extra} from {url}".strip()}
+
+    def search(self, query):
+        t = query.text.casefold()
+        if '"hb 12"' in t:
+            return [self.page("https://cisa.gov/hb12", "HB 12")]
+        if '"hb 13"' in t:
+            return [self.page("https://cisa.gov/hb13", "HB 13"), self.page("https://nvd.nist.gov/hb13", "HB 13")]
+        if '"hb 14"' in t:
+            return [self.page("https://cisa.gov/hb14", "HB 14")]
+        if "zeta registry" in t:
+            return [self.page("https://cisa.gov/a", "HB 12 HB 13 HB 14"), self.page("https://cisa.gov/b", "b"),
+                    self.page("https://cisa.gov/c", "c"), self.page("https://nvd.nist.gov/x", "x")]
+        return []
+
+
+def test_one_lead_per_site_in_each_pick_round(cfg, store):
+    from collectors.search_client import SearchClient
+    client = SearchClient(OneSiteBackend(), rate_limit_per_sec=0, sleep=lambda s: None)
+    _, st = run_inv(cfg, store, client, topic="Zeta Registry", pick_leads=3, clues_per_lead=5, pick_clues=10)
+
+    lead_sites = [store.get_lead(p["lead_id"])["domain"] for p in st.picked_leads]
+    assert sorted(lead_sites) == ["cisa.gov", "nvd.nist.gov"]   # 3 cisa.gov leads, only one picked
+
+    assert {c["term"] for c in st.clues} >= {"HB 12", "HB 13", "HB 14"}
+    clue_sites = [store.get_lead(c["best_lead_id"])["domain"] for c in st.picked_clues]
+    assert len(clue_sites) == len(set(clue_sites)) == 2          # 3 clues with evidence, 2 sites -> 2 picks
+    assert all(c["reason"].endswith("(one per site)") for c in st.picked_clues)

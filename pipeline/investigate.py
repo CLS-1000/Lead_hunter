@@ -30,6 +30,7 @@ from pipeline.extract import DEFAULT_ID_PATTERNS, find_identifiers
 from pipeline.models import TIER_1, TIER_2, Query
 from pipeline.runner import Runner, RunStats
 from pipeline.store import Store
+from pipeline.us_states import find_state, state_query_term
 
 STOPWORDS = {
     "the", "and", "for", "with", "from", "that", "this", "into", "about", "what", "who", "how", "why", "are",
@@ -37,23 +38,67 @@ STOPWORDS = {
     "an", "a", "is", "be", "as", "vs", "versus",
 }
 TIER_ORDER = {TIER_1: 0, TIER_2: 1}
+# Generic web-page verbs the capitalized-phrase pass picks up as "names". Never clues.
+DEFAULT_CLUE_STOP_PHRASES = (
+    "Opt Out", "Opt In", "Look Up", "Sign Up", "Sign In", "Log In", "Log Out", "Learn More", "Read More",
+    "See More", "Show More", "Find Out", "Find Out More", "Click Here", "Contact Us", "About Us", "Get Started",
+    "Subscribe Now", "Download Now", "Apply Now", "Join Now", "Shop Now", "Check Out", "Go Back", "Skip To",
+    "Read Full", "Learn How", "Get Help", "Search Results",
+)
 DEFAULT_PATHS = {
     "primary": '"{term}" (site:.gov OR filetype:pdf)',
+    "primary_bill": '"{term}" {state} (site:.gov OR filetype:pdf)',  # bill clue when the topic names a state
     "corroboration": '"{term}" {topic}',
     "primary_domain": "site:{term} filetype:pdf",
 }
 
 
+def _fold(phrase: str) -> str:
+    return " ".join(phrase.casefold().split())
+
+
+WORD_RE = re.compile(r"[A-Za-z0-9][\w.&'-]*")
+
+
+def _significant(w: str) -> bool:
+    return w.casefold() not in STOPWORDS and len(w) > 2
+
+
+def official_terms(raw: str, state: str | None) -> str:
+    """The topic as unquoted significant words for the round-1 official-site search.
+    Phrases quoted in the topic stay quoted ('Oregon "data broker" registry'), and so does
+    a multi-word state name ("New York"); everything else goes in as plain words."""
+    units = [r'"[^"]+"'] + ([re.escape(state)] if state and " " in state else [])
+    out: list[str] = []
+    for part in re.split("(" + "|".join(units) + ")", raw, flags=re.IGNORECASE):
+        if not part:
+            continue
+        if part.startswith('"') and part.endswith('"') and len(part) > 2:
+            unit = '"' + " ".join(part[1:-1].split()) + '"'
+        elif state and part.casefold() == state.casefold() and " " in state:
+            unit = f'"{state}"'
+        else:
+            for w in WORD_RE.findall(part):
+                if _significant(w) and w not in out:
+                    out.append(w)
+            continue
+        if unit not in out:
+            out.append(unit)
+    return " ".join(out)
+
+
 def topic_from_text(text: str, cfg: dict[str, Any]) -> dict[str, Any]:
-    text = " ".join(text.split())
+    raw = " ".join(text.split())          # as typed, quotes kept (they group words for the official search)
+    text = " ".join(raw.replace('"', " ").split())
     if not text:
         raise ValueError("topic is empty")
     patterns = cfg.get("extract", {}).get("identifier_patterns") or DEFAULT_ID_PATTERNS
     idents = [v for _, v in find_identifiers(text, patterns)]
     words = []
-    for w in re.findall(r"[A-Za-z0-9][\w.&'-]*", text):
-        if w.casefold() not in STOPWORDS and len(w) > 2 and w not in words:
+    for w in WORD_RE.findall(text):
+        if _significant(w) and w not in words:
             words.append(w)
+    state = find_state(text)
     slug = re.sub(r"[^a-z0-9]+", "_", text.casefold()).strip("_")[:40] or short_id(text)
     return {
         "id": f"inv_{slug}",
@@ -62,9 +107,11 @@ def topic_from_text(text: str, cfg: dict[str, Any]) -> dict[str, Any]:
         "keywords": words,
         "all_words": words,          # on-target if every significant word appears
         "identifiers": idents,
+        "state": state,              # US state the topic names, or None; bill numbers are tied to it
+        "official_terms": official_terms(raw, state),   # round-1 official-site search, words unquoted
         "formats": ["pdf"],
         "target_domains": [],
-        "angles": ["entity", "identifier", "filetype", "official", "delta"],
+        "angles": ["entity", "identifier", "filetype", "official_words", "delta"],
         "investigation": True,
     }
 
@@ -100,10 +147,14 @@ class Investigation:
         self.pick_leads_n = pick_leads or int(icfg.get("pick_leads", 3))
         self.clues_per_lead = clues_per_lead or int(icfg.get("clues_per_lead", 3))
         self.pick_clues_n = pick_clues or int(icfg.get("pick_clues", 3))
+        self.clue_stop = {_fold(x) for x in icfg.get("clue_stop_phrases", DEFAULT_CLUE_STOP_PHRASES)}
+        self.min_clue_carriers = int(icfg.get("min_clue_carriers", 2))
         self.paths = {**DEFAULT_PATHS, **(icfg.get("paths") or {})}
+        id_patterns = cfg.get("extract", {}).get("identifier_patterns") or DEFAULT_ID_PATTERNS
+        self.bill_pattern = id_patterns.get("us_state_bill", DEFAULT_ID_PATTERNS["us_state_bill"])
         self.cfg = copy.deepcopy(cfg)
         self.cfg["watchlist"] = [t for t in self.cfg.get("watchlist", []) if t["id"] != self.inv_id] + [self.topic]
-        self.cfg.setdefault("query_angles", {}).setdefault("official", '"{entity}" site:.gov')
+        self.cfg.setdefault("query_angles", {}).setdefault("official_words", "{terms} site:.gov")
         self.store = store
         self.runner = Runner(self.cfg, store, client, now=now, compiler=compiler)
 
@@ -163,9 +214,16 @@ class Investigation:
         rows = [row for row in self.store.iter_leads(topic_id=self.inv_id)
                 if row["tier"] in TIER_ORDER and row["lead_id"] not in followed]
         rows.sort(key=lambda x: (TIER_ORDER[x["tier"]], -x["score"], x["hop"], x["lead_id"]))
-        picked = []
-        for rank, row in enumerate(rows[: self.pick_leads_n], start=1):
-            reason = (f"#{rank} of {len(rows)} usable leads not yet followed: {row['tier']}, "
+        picked: list[dict[str, Any]] = []
+        sites: set[str] = set()
+        for row in rows:  # at most one lead per site, so one site can't fill the round
+            if len(picked) >= self.pick_leads_n:
+                break
+            if row["domain"] in sites:
+                continue
+            sites.add(row["domain"])
+            rank = len(picked) + 1
+            reason = (f"#{rank} of {len(rows)} usable leads not yet followed (one per site): {row['tier']}, "
                       f"score {row['score']:.1f}" + (f", found at hop {row['hop']}" if row["hop"] else ""))
             self._pick("leads", row["lead_id"], rank, reason)
             picked.append({"lead_id": row["lead_id"], "title": row["title"], "score": row["score"],
@@ -199,8 +257,11 @@ class Investigation:
                     continue
                 if kind == "domain" and value == row["domain"]:
                     continue  # the lead's own site isn't a clue; sites it *mentions* are
+                if kind == "entity" and (_fold(value) in self.clue_stop or
+                                         self._usable_carriers(value) < self.min_clue_carriers):
+                    continue  # a generic verb phrase, or a name only one usable lead mentions
                 taken.add(key)
-                text = f'site:{value} "{self.topic["topic"]}"' if kind == "domain" else f'"{value}"'
+                text = self._clue_text(kind, value)
                 out.append(Query(query_id=f"{self.inv_id}:clue_{kind}:{short_id(kind, value, n=8)}",
                                  topic_id=self.inv_id, angle=f"clue_{kind}", text=text, term=value,
                                  parent_lead_id=lead["lead_id"], hop=int(lead["hop"]) + 1))
@@ -209,25 +270,63 @@ class Investigation:
                     break
         return out
 
+    def _usable_carriers(self, entity: str) -> int:
+        """Usable (tier 1/2) leads in this investigation that mention this name."""
+        return self.store.db.execute(
+            """SELECT COUNT(DISTINCT t.lead_id) FROM lead_terms t JOIN leads l ON l.lead_id = t.lead_id
+               WHERE t.term_type='entity' AND t.term_value=? AND l.topic_id=? AND l.tier IN (?,?)""",
+            (entity, self.inv_id, TIER_1, TIER_2)).fetchone()[0]
+
+    def _is_state_bill(self, kind: str, value: str) -> bool:
+        return bool(kind == "identifier" and self.topic.get("state") and re.fullmatch(self.bill_pattern, value.strip()))
+
+    def _clue_text(self, kind: str, value: str) -> str:
+        if kind == "domain":
+            return f'site:{value} "{self.topic["topic"]}"'
+        if self._is_state_bill(kind, value):  # every state has an HB 4017: search the topic's
+            return f'"{value}" {state_query_term(self.topic["state"])}'
+        return f'"{value}"'
+
+    def _path_text(self, path: str, kind: str, term: str) -> str:
+        if path == "primary" and kind == "domain":
+            tmpl = self.paths["primary_domain"]
+        elif path == "primary" and self._is_state_bill(kind, term):
+            tmpl = self.paths["primary_bill"]
+        else:
+            tmpl = self.paths[path]  # corroboration already carries the topic, state included
+        state = self.topic.get("state")
+        return tmpl.format(term=term, topic=self.topic["topic"], state=state_query_term(state) if state else "")
+
     def _pick_clues(self, clue_qs: list[Query]) -> list[dict[str, Any]]:
         """Rank clues by what their search brought back, not counting the lead the clue came from.
         Clues that surfaced new findings (leads not already in round 1) come first."""
         scored = []
         for order, q in enumerate(clue_qs):
             rows = list(self.store.db.execute(
-                """SELECT lead_id, score, tier, hop FROM leads WHERE tier IN (?,?) AND lead_id != ?
+                """SELECT lead_id, score, tier, hop, domain FROM leads WHERE tier IN (?,?) AND lead_id != ?
                    AND EXISTS (SELECT 1 FROM json_each(leads.query_ids) WHERE value = ?)
                    ORDER BY score DESC, lead_id""", (TIER_1, TIER_2, q.parent_lead_id or "", q.query_id)))
             if not rows:
                 continue  # nothing usable came back beyond its own source; this clue isn't followed
             new = [r for r in rows if r["hop"] >= 1]
-            best = (new or rows)[0]
-            scored.append((0 if new else 1, TIER_ORDER[best["tier"]], -best["score"], order, q, best, len(new)))
+            ranked = new + [r for r in rows if r["hop"] < 1]  # new findings first, each by score
+            best = ranked[0]
+            scored.append((0 if new else 1, TIER_ORDER[best["tier"]], -best["score"], order, q, ranked, len(new)))
         scored.sort(key=lambda x: x[:4])
-        picked = []
-        for rank, (_, _, _, _, q, best, n_new) in enumerate(scored[: self.pick_clues_n], start=1):
+        picked: list[dict[str, Any]] = []
+        sites: set[str] = set()
+        for *_, q, ranked, n_new in scored:
+            if len(picked) >= self.pick_clues_n:
+                break
+            # one lead per site: a clue stands on its best finding from a site no earlier pick used
+            best = next((r for r in ranked if r["domain"] not in sites), None)
+            if best is None:
+                continue  # everything it found is on sites already picked; not followed
+            sites.add(best["domain"])
+            rank = len(picked) + 1
             reason = (f"#{rank} of {len(scored)} clues with usable evidence (of {len(clue_qs)} searched): "
-                      f"{n_new} new finding(s), best {best['tier']} at score {best['score']:.1f}")
+                      f"{n_new} new finding(s), best {best['tier']} at score {best['score']:.1f} "
+                      f"on {best['domain']} (one per site)")
             self._pick("clues", q.query_id, rank, reason)
             picked.append({"query_id": q.query_id, "term": q.term, "kind": q.angle.removeprefix("clue_"),
                            "best_lead_id": best["lead_id"], "hop": q.hop, "reason": reason})
@@ -235,16 +334,14 @@ class Investigation:
 
     def _plan_paths(self, picked_clues: list[dict[str, Any]]) -> list[Query]:
         issued = self.store.issued_pivot_terms()
-        topic = self.topic["topic"]
         out = []
         for clue in picked_clues:
             term, kind = clue["term"], clue["kind"]
             for path in ("primary", "corroboration"):
                 if (f"path_{path}", term.casefold()) in issued:
                     continue
-                tmpl = self.paths["primary_domain"] if (path == "primary" and kind == "domain") else self.paths[path]
                 out.append(Query(
                     query_id=f"{self.inv_id}:path_{path}:{short_id(path, normalize_identifier(term), n=8)}",
-                    topic_id=self.inv_id, angle=f"path_{path}", text=tmpl.format(term=term, topic=topic),
+                    topic_id=self.inv_id, angle=f"path_{path}", text=self._path_text(path, kind, term),
                     term=term, parent_lead_id=clue["best_lead_id"], hop=clue["hop"] + 1))
         return out
