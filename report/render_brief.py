@@ -23,7 +23,8 @@ from pipeline.bills import compatible, parse_bill
 from pipeline.canonical import short_id
 from pipeline.models import TIER_1, TIER_2, TIER_3, TIERS
 from pipeline.store import Store
-from report.display import display_title, fix_glyphs, is_generic_term, norm_title, only_topic_words, time_limited
+from report.display import (display_title, fix_glyphs, is_generic_term, is_state_fragment, only_topic_words,
+                            status_key, time_limited)
 from report.web import build_web, render_svg, trail_lines, web_summary
 
 __all__ = ["build_brief", "build_web", "collect", "render_html", "render_markdown", "write_report"]
@@ -84,8 +85,12 @@ def collect(store: Store, *, max_per_tier: int = 40, topic_id: str | None = None
                       "WHERE l.topic_id=?", (topic_id,)).fetchone()[0]}
     names = dict(topic_names or {})
     names.update({r["inv_id"]: r["topic"] for r in store.db.execute("SELECT inv_id, topic FROM investigations")})
+    # every bill form on every lead (any tier, not capped): session folding must see them all
+    bill_forms = {r[0] for r in store.db.execute(
+        "SELECT DISTINCT t.term_value FROM lead_terms t JOIN leads l USING(lead_id) WHERE t.term_type='identifier'"
+        + (" AND l.topic_id=?" if topic_id else ""), (topic_id,) if topic_id else ())}
     return {"tiers": tiers, "totals": {t: totals.get(t, 0) for t in TIERS}, "unscored": unscored,
-            "store": counts, "issued_pivots": sorted(issued), "topic_names": names}
+            "store": counts, "issued_pivots": sorted(issued), "topic_names": names, "bill_forms": bill_forms}
 
 
 def _known_parts(bill: str) -> int:
@@ -93,18 +98,21 @@ def _known_parts(bill: str) -> int:
     return (state is not None) + (session is not None)
 
 
-def _merge_bill_forms(weight: Counter[str], carriers: dict[str, list[dict[str, Any]]], kind: dict[str, str]) -> None:
+def _merge_bill_forms(weight: Counter[str], carriers: dict[str, list[dict[str, Any]]], kind: dict[str, str],
+                      all_forms: set[str] = frozenset()) -> None:
     """'OR HB 2052' and 'HB 2052' fold into 'OR HB 2052 (2023)' when that is the only most specific
-    form of the bill in play. Two sessions (or two states) in play: every form stays, nothing guessed."""
+    form of the bill seen anywhere: `all_forms` holds every bill form on every lead of the topic,
+    discarded ones included. Two sessions (or states) seen: every form stays, nothing guessed."""
     bills = [t for t in weight if kind.get(t) == "identifier" and parse_bill(t)]
+    pool = set(bills) | {f for f in all_forms if parse_bill(f)}
 
     def more_specific(t: str) -> list[str]:
-        return [u for u in bills if u != t and compatible(t, u) and _known_parts(u) > _known_parts(t)]
+        return [u for u in pool if u != t and compatible(t, u) and _known_parts(u) > _known_parts(t)]
 
     targets = {}
     for t in bills:
         tops = [u for u in more_specific(t) if not more_specific(u)]
-        if len(tops) == 1:
+        if len(tops) == 1 and tops[0] in weight:
             targets[t] = tops[0]
     for t, top in targets.items():
         weight[top] += weight.pop(t)
@@ -124,9 +132,13 @@ def top_pivots(data: dict[str, Any], n: int = 8, skip=None) -> list[dict[str, An
                 weight[term] += ld["score"] * w
                 carriers.setdefault(term, []).append(ld)
                 kind.setdefault(term, k)
-    _merge_bill_forms(weight, carriers, kind)
+    all_forms = data.get("bill_forms")
+    if all_forms is None:  # every lead of every tier, discarded included
+        all_forms = {i for t in TIERS for ld in data["tiers"][t] for i in ld["pivots"]["identifiers"]}
+    _merge_bill_forms(weight, carriers, kind, set(all_forms))
     ranked = [kv for kv in sorted(weight.items(), key=lambda kv: (-kv[1], kv[0]))
-              if not (kind[kv[0]] == "entity" and (is_generic_term(kv[0]) or (skip and skip(kv[0], carriers[kv[0]]))))][:n]
+              if not (kind[kv[0]] == "entity" and (is_generic_term(kv[0]) or is_state_fragment(kv[0])
+                                                    or (skip and skip(kv[0], carriers[kv[0]]))))][:n]
     return [{"term": t, "weight": round(w, 1), "kind": kind[t], "carriers": carriers[t],
              "pivoted": t.casefold() in data["issued_pivots"]} for t, w in ranked]
 
@@ -199,7 +211,7 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
     status: list[dict[str, Any]] = []
     by_key: dict[tuple[str, str], dict[str, Any]] = {}
     for r in status_all:
-        key = (r["domain"], norm_title(r["lead"]))
+        key = (r["domain"], status_key(r["lead"]))
         if key in by_key:
             by_key[key]["pages"] += 1
             continue
