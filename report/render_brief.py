@@ -385,14 +385,17 @@ table.section > thead td { padding: 0 0 4pt; }
 .runhead { font-size: 8pt; letter-spacing: 0.14em; text-transform: uppercase; border-bottom: 1px solid #1C1A17;
            padding-bottom: 3pt; margin-bottom: 8pt; text-align: center; }
 table.section.first > thead { display: none; }
-h2 { font-variant: small-caps; letter-spacing: 0.1em; font-size: 13pt; margin: 6pt 0 8pt; padding-top: 5pt;
+h2 { break-after: avoid; page-break-after: avoid;
+     font-variant: small-caps; letter-spacing: 0.1em; font-size: 13pt; margin: 6pt 0 8pt; padding-top: 5pt;
      border-top: 1px solid #1C1A17; display: inline-block; min-width: 1.4in; }
 .cols { column-count: 3; column-gap: 0.22in; column-rule: 0.5px solid #8a8478; text-align: justify; hyphens: auto;
         overflow-wrap: anywhere; }
 .cols p, .cols li, .signal, .lead, .cols .row { break-inside: avoid; page-break-inside: avoid; }
 .cols p { margin: 0 0 6pt; }
 .signal { margin: 0 0 10pt; padding-bottom: 6pt; border-bottom: 0.5px solid #b9b2a4; }
-.signal h3 { font-size: 11.5pt; line-height: 1.25; margin: 0 0 4pt; text-align: left; }
+.signal h3 { font-size: 11.5pt; line-height: 1.25; margin: 0 0 4pt; text-align: left;
+             break-after: avoid; page-break-after: avoid; }
+.vline { text-align: left; overflow-wrap: anywhere; hyphens: manual; }
 .label { font-variant: small-caps; font-weight: 700; letter-spacing: 0.04em; }
 .signal ul { margin: 2pt 0 4pt 12pt; padding: 0; font-size: 9pt; text-align: left; word-break: break-word; }
 .lead { margin: 0 0 9pt; }
@@ -408,8 +411,10 @@ table.status tr { break-inside: avoid; page-break-inside: avoid; }
 .later { break-before: page; page-break-before: always; }
 table.section.flow { margin-top: 10pt; }
 .runmask { position: relative; height: 31pt; margin: -31pt -3pt 0; background: #F7F4EC; z-index: 1; }
-.topicline { font-variant: small-caps; font-weight: 700; letter-spacing: 0.04em; margin: 0 0 3pt; }
-.t2-head { margin: 8pt 0 6pt; }
+.topicline { font-variant: small-caps; font-weight: 700; letter-spacing: 0.04em; margin: 0 0 3pt;
+              break-after: avoid; page-break-after: avoid; }
+.t2-head { margin: 0 0 5pt; padding-bottom: 2pt; border-bottom: 1px solid #1C1A17; break-after: avoid;
+            page-break-after: avoid; }
 .signal.t2 { font-size: 9pt; line-height: 1.32; margin: 0 0 7pt; padding-bottom: 4pt; }
 .signal.t2 h3 { font-size: 10pt; margin: 0 0 2pt; }
 .signal.t2 p { margin: 0 0 3pt; }
@@ -487,21 +492,25 @@ def render_html(brief: dict[str, Any]) -> str:
             f'<figure class="webfig">{brief["web"]["svg"]}</figure><h2>The Trail</h2>'
             f'<div class="cols trailcols">{trail}</div>'))
 
-    def card(sg: dict[str, Any]) -> str:
+    def card(sg: dict[str, Any], lead_in: str = "") -> str:
         cls = "t1" if sg["tier"] == TIER_1 else "t2"
-        return (f'<div class="signal {cls}"><h3>{_e(sg["headline"])}</h3>'
+        return (f'<div class="signal {cls}">{lead_in}<h3>{_e(sg["headline"])}</h3>'
                 f'<p><span class="label">What happened.</span> {_e(sg["what"])}</p>'
                 f'<p><span class="label">Evidence and provenance.</span></p><ul>'
                 + "".join(f"<li>{_e(x)}</li>" for x in sg["provenance"]) + "</ul>"
-                f'<p><span class="label">Verification level.</span> {_e(sg["verification"])} {_e(sg["score"])}</p>'
+                f'<p class="vline"><span class="label">Verification level.</span> {_e(sg["verification"])} '
+                f'{_e(sg["score"])}</p>'
                 f'<p><span class="label">Counter-evidence or resolution.</span> {_e(sg["counter"])}</p></div>')
 
     t1_cards = "".join(card(sg) for sg in brief["signals"] if sg["tier"] == TIER_1)
-    t2_cards = "".join(card(sg) for sg in brief["signals"] if sg["tier"] != TIER_1)
+    # The tier-2 heading opens the first tier-2 card, which can't be split, so the two always
+    # move together (break-after: avoid alone doesn't hold in a column flow).
+    t2 = [sg for sg in brief["signals"] if sg["tier"] != TIER_1]
+    t2_cards = "".join(card(sg, '<p class="label t2-head">Unverified (tier 2).</p>' if i == 0 else "")
+                       for i, sg in enumerate(t2))
     body = f'<div class="cols">{t1_cards}</div>' if t1_cards else ""
     if t2_cards:
-        body += ('<p class="label t2-head">Unverified (tier 2).</p>'
-                 f'<div class="cols">{t2_cards}</div>')
+        body += f'<div class="cols">{t2_cards}</div>'
     parts.append(_section("Signals", body or "<p>None.</p>"))
 
     disc = "".join(f'<p style="text-align:left">{_e(d)}</p>' for d in brief["discarded"]) or "<p>None.</p>"
