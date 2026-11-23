@@ -17,6 +17,7 @@ from pipeline.canonical import (
     normalize_url,
 )
 from pipeline.code_citations import find_citations, mask_citations
+from pipeline.federal_bills import find_federal_bills
 from pipeline.models import Extracted, Lead, RawRecord
 
 DEFAULT_ID_PATTERNS = {
@@ -161,7 +162,9 @@ def extract_signals(text: str, topic: dict[str, Any], cfg: dict[str, Any], sourc
         entities_candidate=tuple(candidates),
         # bills carry state + session when the hit shows them ("OR HB 4017 (2016)"), see pipeline.bills
         identifiers=tuple(sorted(set(qualify_identifiers(find_identifiers(id_text, patterns), id_text, source_url))
-                                 | set(find_citations(id_text, jurisdictions)))),
+                                 | set(find_citations(id_text, jurisdictions))
+                                 | ({("us_federal_bill", b) for b in find_federal_bills(id_text)}
+                                    if ecfg.get("federal_bills", True) else set()))),
         domains=tuple(domains),
         urls=tuple(urls),
         dates=tuple(find_dates(text)),
