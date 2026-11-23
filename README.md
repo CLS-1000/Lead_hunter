@@ -106,6 +106,54 @@ There's no config to edit: the topic itself becomes the watchlist entry. A resul
 
 **Output:** the brief adds a **Web of Possibilities** section. It's a ring diagram running topic → leads → clues → paths → findings, with a dashed line wherever a search came back to something already on the web. Under it, **The Trail** spells out the same web as an indented list with the full text of every node.
 
+## Comparing code versions
+
+To measure what a code change does to the same topic, run the old code and the new code against **one fresh search cache**. Every query both versions send is then served from identical recorded responses, and only the queries the new code alone sends go live. Run this only once search is healthy.
+
+```bash
+# 0. Search must be healthy: verdict OK, and "hostless" 0 for every engine. The old code below
+#    predates the hostless-URL filter, so hostless results would turn into bad leads there.
+uv run run.py --backend searxng --check-search
+
+# 1. A worktree at the last develop commit before the relevance fixes were merged (9e018a0)
+MAIN=$PWD
+BASE=$(git rev-parse "$(git log --first-parent develop --format=%H \
+        --grep="Merge branch 'fix/relevance-after-first-live-run'" | head -1)^1")
+git worktree add ../lead_hunter_base "$BASE"
+(cd ../lead_hunter_base && uv sync)
+
+# 2. Two configs, both copied from CURRENT develop's config/queries.yaml, so both versions send
+#    identical search params (same engines). Only backend and storage differ. The old code
+#    ignores the newer keys.
+for run in base new; do
+  sed -e "s#data/ledger.jsonl#data_cmp_$run/ledger.jsonl#" -e "s#data/index.sqlite#data_cmp_$run/index.sqlite#" \
+      -e "s#reports_dir: reports#reports_dir: reports_cmp_$run#" -e "s#backend: fixture#backend: searxng#" \
+      config/queries.yaml > config/queries.cmp-$run.yaml
+done
+
+# 3. One "now" for both (dates in query text, such as after:, are part of the cache key),
+#    and a cache directory that doesn't exist yet. Relative paths resolve against this repo,
+#    because the config lives here, even when the old code runs from the worktree.
+NOW=2026-12-01T12:00:00+00:00
+TOPIC="Oregon data broker registry"
+(cd ../lead_hunter_base && uv run run.py --config "$MAIN/config/queries.cmp-base.yaml" \
+    --mode investigate --topic "$TOPIC" --search-cache cache/cmp --now "$NOW")
+uv run run.py --config config/queries.cmp-new.yaml --mode investigate --topic "$TOPIC" \
+    --search-cache cache/cmp --now "$NOW"
+
+# 4. Clean up the worktree when done
+git worktree remove ../lead_hunter_base
+```
+
+Compare the runs by **cache key** (backend, exact query text and params), not by `query_id`: a query ID can stay the same while its text changes. Label every difference as one of:
+- **Same query, same cached results, different judgment:** caused by the code change.
+- **New query only the new code sent:** it went live, so this is new evidence.
+- **Query only the old code sent:** the new code no longer sends it.
+
+Each raw hit's `retrieval.source` in the ledger (`cache` or `live`) shows which queries went live. Run both versions close together. Queries only the new code sends are fetched later, from engines whose answers change by the minute.
+
+The old code doesn't record `run_now` in cache entries, so any later replay of `cache/cmp` needs `--now "$NOW"` explicitly.
+
 ## The brief
 
 Every run writes `reports/<Brief ID>.html` and `.md` in the Notitia Civica World State Brief format:
