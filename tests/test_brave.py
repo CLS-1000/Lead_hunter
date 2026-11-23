@@ -214,3 +214,52 @@ def test_live_investigate_prints_the_request_plan_first(brave, tmp_path, capsys)
     assert plan.startswith("request plan (brave): round 1: 4 queries, 0 answered by the cache, 4 live")
     assert "rounds 2-3: at most 9 clue + 6 path queries" in out
     assert "at most 19 live requests" in out
+
+
+# --- commit 6: key safety + fixture shape ---------------------------------------------------
+
+def test_standin_has_the_captured_response_shape_with_synthetic_values():
+    from tests.brave_standin import CAPTURED_SHAPE, DEFAULT_RESULTS, brave_body
+    body = brave_body('"x"', DEFAULT_RESULTS)
+    assert sorted(body) == CAPTURED_SHAPE["top"]
+    assert sorted(body["query"]) == CAPTURED_SHAPE["query"]
+    assert sorted(body["web"]) == CAPTURED_SHAPE["web"]
+    for r in body["web"]["results"]:
+        assert set(CAPTURED_SHAPE["result_always"]) <= set(r)
+        assert set(r) <= set(CAPTURED_SHAPE["result_always"]) | set(CAPTURED_SHAPE["result_sometimes"])
+
+
+def test_error_messages_never_carry_the_key(brave):
+    BraveStandin.script = [(422, {}, {"type": "ErrorResponse", "error": {"detail": f"bad token {FAKE_KEY}"}})]
+    with pytest.raises(PermanentSearchError) as exc:
+        client_for(brave).search(Q)
+    assert FAKE_KEY not in str(exc.value) and "[REDACTED" in str(exc.value)
+
+
+def test_key_never_reaches_ledger_index_cache_reports_or_terminal(brave, tmp_path, capsys, caplog):
+    import logging
+    import run
+    caplog.set_level(logging.INFO)
+    # The worst case: the server echoes the key back in an error body and in a 429.
+    BraveStandin.script = [
+        (422, {}, {"type": "ErrorResponse", "error": {"detail": f"token {FAKE_KEY} rejected"}}),
+        (429, {"retry-after": "0", "x-echo": FAKE_KEY}, {"type": "ErrorResponse", "detail": FAKE_KEY}),
+    ]
+    conf = cli_brave_config(tmp_path, brave)
+    rc = run.main(["--config", str(conf), "--mode", "investigate", "--topic", "Acme Gateway",
+                   "--search-cache", str(tmp_path / "cache")])
+    assert rc == 0
+    assert any(r["headers"].get("x-subscription-token") == FAKE_KEY for r in BraveStandin.seen)  # key really sent
+
+    captured = capsys.readouterr()
+    for name, text in (("stdout", captured.out), ("stderr", captured.err), ("log", caplog.text)):
+        assert FAKE_KEY not in text, name
+    written = [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert any(p.name == "ledger.jsonl" for p in written) and any(p.suffix == ".json" for p in written)
+    assert any(p.suffix == ".html" for p in written)          # reports were written and scanned too
+    for p in written:
+        assert FAKE_KEY.encode() not in p.read_bytes(), p
+    import json as _json
+    for entry in (tmp_path / "cache").glob("*.json"):
+        e = _json.loads(entry.read_text())
+        assert FAKE_KEY not in entry.stem and FAKE_KEY not in _json.dumps(e["request"])

@@ -140,6 +140,21 @@ class HttpJsonBackend:
         return {"endpoint": c["endpoint"], "params": params}
 
     def execute(self, request: dict[str, Any]) -> Any:
+        """Send the request. Every error raised has the API key scrubbed out of its message,
+        even if the server echoed the key back in a response body."""
+        try:
+            return self._execute(request)
+        except TransientSearchError as exc:
+            raise TransientSearchError(self._scrub(str(exc)), retry_after=exc.retry_after) from None
+        except PermanentSearchError as exc:
+            raise PermanentSearchError(self._scrub(str(exc))) from None
+
+    def _scrub(self, text: str) -> str:
+        key_env = self.cfg.get("api_key_env")
+        key = os.environ.get(key_env) if key_env else None
+        return text.replace(key, f"[REDACTED:{key_env}]") if key else text
+
+    def _execute(self, request: dict[str, Any]) -> Any:
         c = self.cfg
         headers = {"User-Agent": "lead_hunter/0.1", **(c.get("headers") or {})}
         key_env = c.get("api_key_env")

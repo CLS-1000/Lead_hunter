@@ -15,6 +15,19 @@ from urllib.parse import parse_qs, urlparse
 
 FAKE_KEY = "BSAtestkey-0000000000000000000000"   # 31+ chars, like a real one; never a real key
 
+# Key NAMES of a real Brave Web Search response (captured 2026-11-22, q="Oregon Legislature").
+# Names only: the captured values (third-party text) are not stored anywhere in the repo.
+CAPTURED_SHAPE = {
+    "top": ["infobox", "mixed", "query", "type", "web"],
+    "query": ["bad_results", "city", "cleaned", "country", "header_country", "is_navigational",
+              "is_news_breaking", "more_results_available", "original", "postal_code", "related_queries",
+              "search_operators", "should_fallback", "show_strict_warning", "spellcheck_off", "state"],
+    "web": ["family_friendly", "results", "type"],
+    "result_always": ["description", "family_friendly", "is_live", "is_source_both", "is_source_local", "language",
+                      "meta_url", "profile", "search_operators_fallback", "subtype", "title", "type", "url"],
+    "result_sometimes": ["age", "article", "deep_results", "extra_snippets", "page_age", "thumbnail"],
+}
+
 
 def brave_result(url: str, title: str, description: str = "", *, page_age: str | None = None,
                  fallback: bool = False, extra: list[str] | None = None) -> dict[str, Any]:
@@ -36,7 +49,11 @@ def brave_result(url: str, title: str, description: str = "", *, page_age: str |
 
 def brave_body(query: str, results: list[dict[str, Any]]) -> dict[str, Any]:
     return {"type": "search",
-            "query": {"original": query, "altered": None, "more_results_available": True},
+            "query": {"original": query, "cleaned": query, "more_results_available": True,
+                      "show_strict_warning": False, "is_navigational": False, "is_news_breaking": False,
+                      "spellcheck_off": True, "country": "us", "bad_results": False, "should_fallback": False,
+                      "postal_code": "", "city": "", "header_country": "", "state": "",
+                      "related_queries": ["synthetic related query"], "search_operators": {"applied": False}},
             "infobox": {"type": "graph", "results": []},
             "mixed": {"type": "mixed", "main": [{"type": "web", "index": i, "all": False}
                                                 for i in range(len(results))]},
