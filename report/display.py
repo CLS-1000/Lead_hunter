@@ -121,3 +121,31 @@ def only_topic_words(name: str, topic: str) -> bool:
 def time_limited(topic: str) -> bool:
     """Does the topic itself name a time window ('... in 2026', 'breaches last month')?"""
     return bool(_TIME_RE.search(topic or ""))
+
+
+# Office words that, after a state name alone, mean the name was cut mid-phrase ('Oregon Secretary' of State).
+_OFFICE_WORDS = frozenset("secretary governor attorney treasurer senator representative auditor".split())
+
+
+def is_state_fragment(term: str) -> bool:
+    """'Oregon Secretary', 'Oregon Department', 'New York Department': a state name plus one
+    generic or office word is a name cut mid-phrase, not a lead. 'Oregon Ducks' and
+    'Oregon Governor Tina Kotek' are not."""
+    from pipeline.us_states import STATES
+    folded = " ".join(term.split()).casefold()
+    for state in STATES:
+        s = state.casefold()
+        if folded.startswith(s + " "):
+            rest = folded[len(s) + 1:].split()
+            if len(rest) == 1 and (rest[0] in GENERIC_WORDS or rest[0] in _OFFICE_WORDS):
+                return True
+    return False
+
+
+_PHONE_RE = re.compile(r"\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}\b|\(\d{3}\)")
+
+
+def status_key(title: str | None) -> str:
+    """How Status matches titles on one site: case, punctuation (trailing '|…' included) and phone
+    numbers ('503-378-6002', '(503)') aside. Bill numbers and addresses still count."""
+    return norm_title(_PHONE_RE.sub(" ", title or ""))

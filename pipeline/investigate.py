@@ -341,6 +341,10 @@ class Investigation:
                      if t["term_type"] == "identifier" and parse_bill(t["term_value"])}
         bill_pool |= {r[0] for r in self.store.db.execute(  # as written: issued terms are casefolded
             "SELECT term_value FROM pivots WHERE term_type LIKE 'clue_%'") if parse_bill(r[0])}
+        # every lead of this investigation, any tier: a session seen only on a discarded page still counts
+        bill_pool |= {r[0] for r in self.store.db.execute(
+            """SELECT DISTINCT t.term_value FROM lead_terms t JOIN leads l USING(lead_id)
+               WHERE t.term_type='identifier' AND l.topic_id=?""", (self.inv_id,)) if parse_bill(r[0])}
         for lead, row, terms in rows_terms:
             order = {"identifier": 0, "entity": 1, "domain": 2}
             terms.sort(key=lambda x: (order.get(x["term_type"], 9), -x["carriers"], x["term_value"]))
