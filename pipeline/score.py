@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from pipeline.bills import compatible, exact, parse_bill
+from pipeline.federal_bills import federal_compatible, parse_federal
 from pipeline.extract import DEFAULT_ID_PATTERNS
 from pipeline.models import TIER_1, TIER_2, TIER_3, Lead, ScoreResult
 from pipeline.us_states import STATES, state_in_hit
@@ -116,6 +117,8 @@ def is_on_target(lead: Lead, topic: dict[str, Any], extra_terms: tuple[str, ...]
         # normalized form (OAR 441-840 however it's hyphenated); anything else as text
         if parse_bill(term):
             return any(compatible(term, b) for b in hit_bills)
+        if parse_federal(term):  # 'US HR 1566 (119th)' matches a hit's 'US HR 1566'
+            return any(federal_compatible(term, v) for k, v in lead.extracted.identifiers if k == "us_federal_bill")
         return term.casefold() in hit_ids or term.casefold() in text
 
     topic_ids = [t for t in topic.get("identifiers", []) if t]

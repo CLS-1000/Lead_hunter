@@ -29,10 +29,12 @@ from pipeline.canonical import normalize_identifier, short_id
 from pipeline.code_citations import find_citations
 from pipeline.config import build_watchlist_queries
 from pipeline.extract import DEFAULT_ID_PATTERNS, find_identifiers
+from pipeline.federal_bills import parse_federal
+from pipeline.federal_bills import search_text as federal_search_text
 from pipeline.models import TIER_1, TIER_2, Query
 from pipeline.runner import Runner, RunStats
 from pipeline.store import Store
-from pipeline.us_states import find_state, state_query_term
+from pipeline.us_states import STATES, find_state, state_query_term
 
 STOPWORDS = {
     "the", "and", "for", "with", "from", "that", "this", "into", "about", "what", "who", "how", "why", "are",
@@ -385,8 +387,16 @@ class Investigation:
                WHERE t.term_type='entity' AND t.term_value=? AND l.topic_id=? AND l.tier IN (?,?)""",
             (entity, self.inv_id, TIER_1, TIER_2)).fetchone()[0]
 
+    def _bill_state(self, value: str) -> str | None:
+        """The state a bill clue is searched with: its own (MO HB 1660), else the topic's."""
+        p = parse_bill(value)
+        if not p:
+            return None
+        own = next((name for name, code in STATES.items() if code.upper() == p[0]), None) if p[0] else None
+        return own or self.topic.get("state")
+
     def _is_state_bill(self, kind: str, value: str) -> bool:
-        return bool(kind == "identifier" and self.topic.get("state") and parse_bill(value))
+        return bool(kind == "identifier" and parse_bill(value) and self._bill_state(value))
 
     def _bill_search(self, value: str) -> tuple[str, str]:
         """'OR HB 4017 (2022)' -> ('HB 4017', '2022'): what to quote, and the session year to add."""
@@ -398,7 +408,9 @@ class Investigation:
             return f'site:{value} "{self.topic["topic"]}"'
         if self._is_state_bill(kind, value):  # every state, and every session, has an HB 4017
             bill, year = self._bill_search(value)
-            return " ".join(filter(None, [f'"{bill}"', state_query_term(self.topic["state"]), year]))
+            return " ".join(filter(None, [f'"{bill}"', state_query_term(self._bill_state(value)), year]))
+        if kind == "identifier" and parse_federal(value):  # searched as written: "H.R. 1566"
+            return federal_search_text(value)
         return f'"{value}"'
 
     def _path_text(self, path: str, kind: str, term: str) -> str:
@@ -408,7 +420,7 @@ class Investigation:
             tmpl = self.paths["primary_bill"]
         else:
             tmpl = self.paths[path]  # corroboration already carries the topic, state included
-        state = self.topic.get("state")
+        state = self._bill_state(term) if parse_bill(term) else self.topic.get("state")
         state_q = state_query_term(state) if state else ""
         topic = self.topic["topic"]
         if parse_bill(term):  # search the bill as written in documents, with its session year

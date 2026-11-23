@@ -69,8 +69,19 @@ def session_year(session: str | None) -> str:
     return (session or "")[:4]
 
 
+# Host labels that mark a legislature's own site: house.mo.gov, senate.mo.gov, lrl.mn.gov,
+# legis.la.gov, capitol.texas.gov. A bare two-letter .gov (va.gov is Veterans Affairs,
+# dmv.ny.gov is a DMV) gives no state on its own.
+_LEGISLATIVE_LABEL = re.compile(r"^(?:house|senate|legis\w*|leg|lrl|capitol|assembly|legislature)$")
+
+
 def _host_state(host: str) -> str | None:
     host = host.casefold()
+    labels = host.split(".")
+    if len(labels) >= 3 and labels[-1] == "gov" and any(_LEGISLATIVE_LABEL.match(x) for x in labels[:-2]):
+        for state, code in STATES.items():   # house.mo.gov, documents.house.mo.gov
+            if labels[-2] == code:
+                return state
     for name, state in _HOST_NAMES:          # longest first: arkansas before kansas
         if name in host:
             return state
