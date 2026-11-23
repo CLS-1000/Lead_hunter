@@ -214,9 +214,16 @@ class Investigation:
         rows = [row for row in self.store.iter_leads(topic_id=self.inv_id)
                 if row["tier"] in TIER_ORDER and row["lead_id"] not in followed]
         rows.sort(key=lambda x: (TIER_ORDER[x["tier"]], -x["score"], x["hop"], x["lead_id"]))
-        picked = []
-        for rank, row in enumerate(rows[: self.pick_leads_n], start=1):
-            reason = (f"#{rank} of {len(rows)} usable leads not yet followed: {row['tier']}, "
+        picked: list[dict[str, Any]] = []
+        sites: set[str] = set()
+        for row in rows:  # at most one lead per site, so one site can't fill the round
+            if len(picked) >= self.pick_leads_n:
+                break
+            if row["domain"] in sites:
+                continue
+            sites.add(row["domain"])
+            rank = len(picked) + 1
+            reason = (f"#{rank} of {len(rows)} usable leads not yet followed (one per site): {row['tier']}, "
                       f"score {row['score']:.1f}" + (f", found at hop {row['hop']}" if row["hop"] else ""))
             self._pick("leads", row["lead_id"], rank, reason)
             picked.append({"lead_id": row["lead_id"], "title": row["title"], "score": row["score"],
@@ -296,19 +303,30 @@ class Investigation:
         scored = []
         for order, q in enumerate(clue_qs):
             rows = list(self.store.db.execute(
-                """SELECT lead_id, score, tier, hop FROM leads WHERE tier IN (?,?) AND lead_id != ?
+                """SELECT lead_id, score, tier, hop, domain FROM leads WHERE tier IN (?,?) AND lead_id != ?
                    AND EXISTS (SELECT 1 FROM json_each(leads.query_ids) WHERE value = ?)
                    ORDER BY score DESC, lead_id""", (TIER_1, TIER_2, q.parent_lead_id or "", q.query_id)))
             if not rows:
                 continue  # nothing usable came back beyond its own source; this clue isn't followed
             new = [r for r in rows if r["hop"] >= 1]
-            best = (new or rows)[0]
-            scored.append((0 if new else 1, TIER_ORDER[best["tier"]], -best["score"], order, q, best, len(new)))
+            ranked = new + [r for r in rows if r["hop"] < 1]  # new findings first, each by score
+            best = ranked[0]
+            scored.append((0 if new else 1, TIER_ORDER[best["tier"]], -best["score"], order, q, ranked, len(new)))
         scored.sort(key=lambda x: x[:4])
-        picked = []
-        for rank, (_, _, _, _, q, best, n_new) in enumerate(scored[: self.pick_clues_n], start=1):
+        picked: list[dict[str, Any]] = []
+        sites: set[str] = set()
+        for *_, q, ranked, n_new in scored:
+            if len(picked) >= self.pick_clues_n:
+                break
+            # one lead per site: a clue stands on its best finding from a site no earlier pick used
+            best = next((r for r in ranked if r["domain"] not in sites), None)
+            if best is None:
+                continue  # everything it found is on sites already picked; not followed
+            sites.add(best["domain"])
+            rank = len(picked) + 1
             reason = (f"#{rank} of {len(scored)} clues with usable evidence (of {len(clue_qs)} searched): "
-                      f"{n_new} new finding(s), best {best['tier']} at score {best['score']:.1f}")
+                      f"{n_new} new finding(s), best {best['tier']} at score {best['score']:.1f} "
+                      f"on {best['domain']} (one per site)")
             self._pick("clues", q.query_id, rank, reason)
             picked.append({"query_id": q.query_id, "term": q.term, "kind": q.angle.removeprefix("clue_"),
                            "best_lead_id": best["lead_id"], "hop": q.hop, "reason": reason})

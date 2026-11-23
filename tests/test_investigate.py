@@ -173,3 +173,44 @@ def test_clue_filter_is_configurable(cfg, store):
     client = SearchClient(TinyBackend(), rate_limit_per_sec=0, sleep=lambda s: None)
     _, st = run_inv(cfg, store, client, topic="Zeta Registry", clues_per_lead=10)
     assert {"Quill Partners", "Opt Out"} <= {c["term"] for c in st.clues}
+
+
+# --- fix 6: at most one lead per site in each pick round -------------------------------
+
+class OneSiteBackend:
+    """Round 1: three pages on cisa.gov and one on nvd.nist.gov. Clue searches: HB 12 and HB 14
+    find only cisa.gov pages, HB 13 finds one on cisa.gov and one on nvd.nist.gov."""
+    name = "one-site"
+
+    @staticmethod
+    def page(url, extra=""):
+        # text differs per URL, or a second site's copy would be discarded as a mirror
+        return {"url": url, "title": f"Zeta Registry {extra}".strip(), "published_at": None,
+                "snippet": f"Zeta Registry record {extra} from {url}".strip()}
+
+    def search(self, query):
+        t = query.text.casefold()
+        if '"hb 12"' in t:
+            return [self.page("https://cisa.gov/hb12", "HB 12")]
+        if '"hb 13"' in t:
+            return [self.page("https://cisa.gov/hb13", "HB 13"), self.page("https://nvd.nist.gov/hb13", "HB 13")]
+        if '"hb 14"' in t:
+            return [self.page("https://cisa.gov/hb14", "HB 14")]
+        if "zeta registry" in t:
+            return [self.page("https://cisa.gov/a", "HB 12 HB 13 HB 14"), self.page("https://cisa.gov/b", "b"),
+                    self.page("https://cisa.gov/c", "c"), self.page("https://nvd.nist.gov/x", "x")]
+        return []
+
+
+def test_one_lead_per_site_in_each_pick_round(cfg, store):
+    from collectors.search_client import SearchClient
+    client = SearchClient(OneSiteBackend(), rate_limit_per_sec=0, sleep=lambda s: None)
+    _, st = run_inv(cfg, store, client, topic="Zeta Registry", pick_leads=3, clues_per_lead=5, pick_clues=10)
+
+    lead_sites = [store.get_lead(p["lead_id"])["domain"] for p in st.picked_leads]
+    assert sorted(lead_sites) == ["cisa.gov", "nvd.nist.gov"]   # 3 cisa.gov leads, only one picked
+
+    assert {c["term"] for c in st.clues} >= {"HB 12", "HB 13", "HB 14"}
+    clue_sites = [store.get_lead(c["best_lead_id"])["domain"] for c in st.picked_clues]
+    assert len(clue_sites) == len(set(clue_sites)) == 2          # 3 clues with evidence, 2 sites -> 2 picks
+    assert all(c["reason"].endswith("(one per site)") for c in st.picked_clues)
