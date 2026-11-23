@@ -121,6 +121,7 @@ def _main(args: argparse.Namespace, cfg: dict) -> int:
             ist = inv.run()
             print(f"{ist.run_id} [investigate] {ist.inv_id} " + json.dumps(ist.as_dict()))
             print_dropped(inv.runner.client)
+            print_rate_limit(inv.runner.client)
             if inv.runner.client.cache is not None:
                 print(f"  search cache {inv.runner.client.cache.dir}: " + json.dumps(inv.runner.client.cache.stats))
             for p in ist.picked_leads:
@@ -135,6 +136,7 @@ def _main(args: argparse.Namespace, cfg: dict) -> int:
         if args.mode not in ("report-only", "investigate"):
             print(f"{runner.run_id} [{args.mode}] " + json.dumps(stats.as_dict()))
             print_dropped(runner.client)
+            print_rate_limit(runner.client)
             for pv in stats.pivots:
                 print(f"  pivot {pv['term']!r} <- {pv['parent_lead_id']} ({pv['query_id']})")
 
@@ -161,6 +163,14 @@ def print_dropped(client: SearchClient) -> None:
     for reason, per in sorted(client.stats.get("dropped", {}).items()):
         detail = ", ".join(f"{eng} {n}" for eng, n in sorted(per.items(), key=lambda kv: (-kv[1], kv[0])))
         print(f"  search dropped {sum(per.values())} result(s), {labels.get(reason, reason)}: {detail}")
+
+
+def print_rate_limit(client: SearchClient) -> None:
+    """The rate-limit headers of the last live response (x-ratelimit-*, Retry-After). Never the key."""
+    rl = client.stats.get("rate_limit")
+    if rl:
+        parts = " | ".join(f"{k.removeprefix('x-ratelimit-')} {v}" for k, v in rl.items())
+        print(f"  rate limit ({client.backend.name}, last live response): {parts}")
 
 
 def check_search(cfg: dict, text: str, site_suffix: str = ".gov") -> int:
@@ -200,6 +210,7 @@ def check_search(cfg: dict, text: str, site_suffix: str = ".gov") -> int:
     for r in results[0][:5]:
         print(f"  {r.rank:>2}. {r.title[:80]}\n      {r.url}  ({r.published_at or 'no date'})")
     print_dropped(client)
+    print_rate_limit(client)
     health = eh.engine_health(requested, text, site_suffix, bodies[0], bodies[1])
     print("\nengine health:")
     print(eh.format_health(health))

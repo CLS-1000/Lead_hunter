@@ -199,7 +199,8 @@ class Investigation:
         # finished_at is the wall clock: "now" may be pinned (--now, replays) for scoring only
         finished = datetime.now(UTC).replace(microsecond=0).isoformat()
         self.store.append("run_finished", {"finished_at": finished, "stats": st.as_dict(),
-                                           "search": {"dropped": r.client.stats.get("dropped", {})}}, rid)
+                                           "search": {"dropped": r.client.stats.get("dropped", {}),
+                                                      "rate_limit": r.client.stats.get("rate_limit", {})}}, rid)
         return st
 
     def _issue(self, queries: list[Query]) -> None:

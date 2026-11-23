@@ -78,3 +78,45 @@ def test_delta_angle_uses_freshness_not_after(brave):
 def test_other_angles_get_no_freshness(brave):
     client_for(brave).search(Q)
     assert "freshness" not in BraveStandin.seen[-1]["params"]
+
+
+# --- commit 3: pacing, 429 backoff from x-ratelimit-reset, rate-limit headers recorded --------
+
+def test_brave_starts_at_one_request_per_second(brave):
+    cfg = brave_cfg(brave, rate_limit_per_sec=0.5)          # global pacing (tuned for SearXNG)
+    assert SearchClient.from_config(cfg).limiter.interval == 1.0
+    cfg["search"]["brave"]["rate_limit_per_sec"] = 2.0       # per-backend override
+    assert SearchClient.from_config(cfg).limiter.interval == 0.5
+
+
+def test_429_backs_off_at_least_as_long_as_the_reset_header(brave):
+    BraveStandin.script = [(429, {"x-ratelimit-limit": "1, 2000", "x-ratelimit-remaining": "0, 1990",
+                                  "x-ratelimit-reset": "3, 600000"}, {"type": "ErrorResponse"})]
+    slept = []
+    cfg = brave_cfg(brave)
+    c = SearchClient(BACKENDS["brave"](cfg["search"], cfg), rate_limit_per_sec=0, sleep=slept.append,
+                     backoff_base_s=0.1)
+    assert c.search(Q)                                      # retried once, then served
+    assert len(BraveStandin.seen) == 2 and slept and max(slept) >= 3
+
+
+def test_429_with_an_exhausted_long_window_fails_plainly_instead_of_sleeping(brave):
+    BraveStandin.script = [(429, {"x-ratelimit-limit": "1, 2000", "x-ratelimit-remaining": "1, 0",
+                                  "x-ratelimit-reset": "1, 600000"}, {"type": "ErrorResponse"})]
+    slept = []
+    cfg = brave_cfg(brave)
+    c = SearchClient(BACKENDS["brave"](cfg["search"], cfg), rate_limit_per_sec=0, sleep=slept.append)
+    with pytest.raises(PermanentSearchError, match=r"rate limit window .* resets in 600000s"):
+        c.search(Q)
+    assert len(BraveStandin.seen) == 1 and slept == []
+
+
+def test_rate_limit_headers_are_recorded_and_printed(brave, capsys):
+    import run
+    c = client_for(brave)
+    c.search(Q)
+    assert c.stats["rate_limit"] == {"x-ratelimit-limit": "1, 2000", "x-ratelimit-policy": "1;w=1, 2000;w=2592000",
+                                     "x-ratelimit-remaining": "0, 1990", "x-ratelimit-reset": "1, 600000"}
+    run.print_rate_limit(c)
+    out = capsys.readouterr().out
+    assert "rate limit" in out and "remaining 0, 1990" in out and FAKE_KEY not in out

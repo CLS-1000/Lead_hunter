@@ -26,6 +26,8 @@ uv run run.py --backend searxng --mode investigate --topic "your topic"
 
 **Brave Search API:** `--backend brave` calls Brave's Web Search API directly, with no SearXNG in between. Put your key in the environment as `BRAVE_SEARCH_KEY`; it's sent in the `X-Subscription-Token` header and never stored. Results map `description` to the snippet and `page_age` to the publish date (a missing date stays missing), and `<strong>` highlight tags are stripped from titles and snippets. `extra_snippets` stays in the raw payload, outside the evidence hash.
 
+Brave runs at 1 request per second (`search.brave.rate_limit_per_sec`), and the "last week" angle uses `freshness=pw`. A 429 is retried after at least the wait the server asks for (`Retry-After`, or the `x-ratelimit-reset` of the window that's used up). If that window resets later than `max_rate_limit_wait_s` (60s), as a monthly quota does, the query fails with a plain message instead of sleeping. The run summary and the ledger's `run_finished` event record the last response's `x-ratelimit-*` headers.
+
 **Search health:** `--check-search [PHRASE]` sends two live queries, bypassing the cache: `"PHRASE"` and `"PHRASE" site:.gov`. It prints a table of the engines you asked SearXNG for, then a verdict:
 
 - **Per engine:** answered, failed (with SearXNG's reason: CAPTCHA, access denied, too many requests) or silent (asked for but never reported, such as an engine that's `inactive` in SearXNG's settings). Plus usable and hostless result counts, and whether it honours quotes (at least half of its results contain the phrase) and `site:` (at least 80% are on `.gov`).
