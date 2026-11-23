@@ -63,7 +63,7 @@ Out of the box it runs offline against `config/fixtures/sample_results.json`. Th
 - **Evidence fingerprint:** `raw_hash` covers only the evidence fields (`pipeline/canonical.evidence_key`), never how a result was found, how it ranked, or its triage state. Search hits hash the normalized URL, title and date; feeds add the item text; local files hash the whole file; console records hash the console's own observation ID and content hash. The full payload is still stored. If evidence already on file turns up under a new path (a moved file), it stays with its original lead. Records carry `hash_version` (now 2).
 - **Dedup:** each lead is identified by `canonical_hash`, the hash of the normalized URL. Normalization treats http and https as the same and drops `www.`, tracking params, fragments and default ports. Re-running a watchlist bumps `hit_count` and `last_seen_at` and keeps the earliest `first_seen_at`. It never adds a second row for the same lead. `raw_hash` covers only the payload, so the same result found by five queries counts as one distinct payload with five hits.
 - **Tiers:** a high score alone never verifies a lead. `tier_1_verified` needs score ≥ `tier_1_min_score` **and** one of these:
-  - (A) the source itself is primary or high-credibility, or
+  - (A) the source itself is primary or high-credibility (primary: `.gov`-style suffixes, plus US state hosts such as `*.state.or.us` via `credibility.primary_host_patterns`), or
   - (B) one of the lead's identifiers appears on ≥ 2 other domains that each meet the credibility floor. Mirrors don't count.
 
   A high score with neither stays `tier_2_unverified`, and the brief says why. `tier_3_discarded` covers mirrors (copies of an earlier lead's text), off-target hits (no watchlist entity, identifier or pivot term) and scores under `tier_2_min_score`.
@@ -80,11 +80,17 @@ uv run run.py --mode report-only --topic "your topic in plain words"     # re-pr
 
 There's no config to edit: the topic itself becomes the watchlist entry. A result counts as on-target when it contains the whole phrase or every significant word of it. One run has three rounds:
 
-1. **Leads:** search the topic as an exact phrase, as a PDF, on .gov sites and over the last week, then score everything.
+1. **Leads:** search the topic as an exact phrase, as a PDF, over the last week, and on .gov sites with its significant words unquoted (`Oregon data broker registry site:.gov`), then score everything. Quote a phrase in the topic to keep it together there: `--topic 'Oregon "data broker" registry'`.
 2. **Clues:** take the strongest leads (verified first, then by score). From each one, collect the IDs, names and other sites it mentions that your topic didn't, and search each of them.
 3. **Paths:** take the clues whose searches brought back new scored evidence, not just the lead they came from. Give each one two searches: the **official record** (`.gov` or PDF) and **independent coverage** (the clue plus your topic).
 
-**Picks:** every pick is a fixed rule written to the ledger with its reason. A clue with nothing behind it is not followed.
+**Clue and path hits:** a hit found through a clue counts as on-target only if it has the clue term **and** at least one significant word of the topic.
+
+**Bill numbers:** every state has an HB 4017. When the topic names a US state, bill clues are searched with the state (`"HB 4017" Oregon`), and a hit that's on-target only through a bill number must show the state: in its text, its URL (`oregonlegislature.gov`) or as a state host (`*.or.us`).
+
+**Clue filter:** a name clue is skipped when it's a generic page verb (`Opt Out`, `Look Up`, `Sign Up`, `Learn More`, `Read More` and similar; `investigate.clue_stop_phrases`), or when fewer than `investigate.min_clue_carriers` (2) usable leads mention it.
+
+**Picks:** every pick is a fixed rule written to the ledger with its reason. A clue with nothing behind it is not followed. Each pick round takes at most one lead per site: a site already picked is skipped, and a clue stands on its best finding from a site no earlier clue used.
 
 **Going again:** running the same topic again follows the strongest leads not yet followed, including the previous run's findings. Clues and paths are never searched twice, so each run reaches one ring further out.
 
