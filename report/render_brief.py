@@ -14,17 +14,16 @@ from __future__ import annotations
 
 import html
 import json
-from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from pipeline.bills import compatible, parse_bill
 from pipeline.canonical import short_id
+from pipeline.curate import curate_topic
 from pipeline.models import TIER_1, TIER_2, TIER_3, TIERS
 from pipeline.store import Store
-from report.display import (display_title, fix_glyphs, is_generic_term, is_state_fragment, only_topic_words,
-                            status_key, time_limited)
+from pipeline.summary import brief_summary
+from report.display import fix_glyphs, time_limited
 from report.web import build_web, render_svg, trail_lines, web_summary
 
 __all__ = ["build_brief", "build_web", "collect", "render_html", "render_markdown", "write_report"]
@@ -50,10 +49,8 @@ def collect(store: Store, *, max_per_tier: int = 40, topic_id: str | None = None
     """`topic_names` maps watchlist topic IDs to their text (config `watchlist[].topic`);
     investigations carry their own topic text in the index."""
     tiers: dict[str, list[dict[str, Any]]] = {t: [] for t in TIERS}
-    unscored = 0
     for row in store.iter_leads(topic_id=topic_id):
         if row["tier"] is None:
-            unscored += 1
             continue
         if len(tiers[row["tier"]]) >= max_per_tier:
             continue
@@ -73,74 +70,56 @@ def collect(store: Store, *, max_per_tier: int = 40, topic_id: str | None = None
             },
             "evidence": [dict(e) for e in store.evidence_for(row["lead_id"])],
         })
-    totals = Counter(r["tier"] for r in store.iter_leads(topic_id=topic_id) if r["tier"])
+    summary = brief_summary(store, topic_id=topic_id)
     issued = {v.casefold() for _, v in store.issued_pivot_terms()}
-    counts = store.counts()
-    if topic_id:
-        counts = {"leads": sum(totals.values()) + unscored,
-                  "raw_hits": store.db.execute("SELECT COALESCE(SUM(hit_count),0) FROM leads WHERE topic_id=?",
-                                               (topic_id,)).fetchone()[0],
-                  "raw_records": store.db.execute(
-                      "SELECT COUNT(DISTINCT e.raw_hash) FROM lead_evidence e JOIN leads l USING(lead_id) "
-                      "WHERE l.topic_id=?", (topic_id,)).fetchone()[0]}
     names = dict(topic_names or {})
     names.update({r["inv_id"]: r["topic"] for r in store.db.execute("SELECT inv_id, topic FROM investigations")})
-    # every bill form on every lead (any tier, not capped): session folding must see them all
-    bill_forms = {r[0] for r in store.db.execute(
-        "SELECT DISTINCT t.term_value FROM lead_terms t JOIN leads l USING(lead_id) WHERE t.term_type='identifier'"
-        + (" AND l.topic_id=?" if topic_id else ""), (topic_id,) if topic_id else ())}
-    return {"tiers": tiers, "totals": {t: totals.get(t, 0) for t in TIERS}, "unscored": unscored,
-            "store": counts, "issued_pivots": sorted(issued), "topic_names": names, "bill_forms": bill_forms}
 
+    disp_sql = "SELECT * FROM lead_display" + (" WHERE topic_id=?" if topic_id else "")
+    display_map = {
+        r["lead_id"]: {
+            "display_title": r["display_title"],
+            "title_group": r["title_group"],
+            "group_rep": r["group_rep"],
+            "group_pages": r["group_pages"],
+        }
+        for r in store.db.execute(disp_sql, (topic_id,) if topic_id else ())
+    }
 
-def _known_parts(bill: str) -> int:
-    state, _, session = parse_bill(bill)
-    return (state is not None) + (session is not None)
+    tl_sql = (
+        "SELECT * FROM topic_leads"
+        + (" WHERE topic_id=?" if topic_id else "")
+        + " ORDER BY rank ASC, topic_id ASC, term ASC"
+    )
+    curated_leads = []
+    for r in store.db.execute(tl_sql, (topic_id,) if topic_id else ()):
+        curated_leads.append({
+            "topic_id": r["topic_id"],
+            "rank": r["rank"],
+            "term": r["term"],
+            "kind": r["kind"],
+            "weight": r["weight"],
+            "carriers": r["carriers"],
+            "domains": json.loads(r["domains"] or "[]"),
+            "best_lead_id": r["best_lead_id"],
+            "best_title": r["best_title"],
+            "best_url": r["best_url"],
+            "first_seen": r["first_seen"],
+            "pivoted": r["pivoted"],
+            "state_unknown": r["state_unknown"],
+        })
 
-
-def _merge_bill_forms(weight: Counter[str], carriers: dict[str, list[dict[str, Any]]], kind: dict[str, str],
-                      all_forms: set[str] = frozenset()) -> None:
-    """'OR HB 2052' and 'HB 2052' fold into 'OR HB 2052 (2023)' when that is the only most specific
-    form of the bill seen anywhere: `all_forms` holds every bill form on every lead of the topic,
-    discarded ones included. Two sessions (or states) seen: every form stays, nothing guessed."""
-    bills = [t for t in weight if kind.get(t) == "identifier" and parse_bill(t)]
-    pool = set(bills) | {f for f in all_forms if parse_bill(f)}
-
-    def more_specific(t: str) -> list[str]:
-        return [u for u in pool if u != t and compatible(t, u) and _known_parts(u) > _known_parts(t)]
-
-    targets = {}
-    for t in bills:
-        tops = [u for u in more_specific(t) if not more_specific(u)]
-        if len(tops) == 1 and tops[0] in weight:
-            targets[t] = tops[0]
-    for t, top in targets.items():
-        weight[top] += weight.pop(t)
-        seen = {c["lead_id"] for c in carriers[top]}
-        carriers[top] += [c for c in carriers.pop(t) if c["lead_id"] not in seen and not seen.add(c["lead_id"])]
-
-
-def top_pivots(data: dict[str, Any], n: int = 8, skip=None) -> list[dict[str, Any]]:
-    """Terms carried by tier 1/2 leads, weighted by the scores of the leads carrying them."""
-    weight: Counter[str] = Counter()
-    carriers: dict[str, list[dict[str, Any]]] = {}
-    kind: dict[str, str] = {}
-    for t in (TIER_1, TIER_2):
-        for ld in data["tiers"][t]:
-            for term, w, k in ([(i, 1.0, "identifier") for i in ld["pivots"]["identifiers"]]
-                               + [(e, 0.5, "entity") for e in ld["pivots"]["entities"]]):
-                weight[term] += ld["score"] * w
-                carriers.setdefault(term, []).append(ld)
-                kind.setdefault(term, k)
-    all_forms = data.get("bill_forms")
-    if all_forms is None:  # every lead of every tier, discarded included
-        all_forms = {i for t in TIERS for ld in data["tiers"][t] for i in ld["pivots"]["identifiers"]}
-    _merge_bill_forms(weight, carriers, kind, set(all_forms))
-    ranked = [kv for kv in sorted(weight.items(), key=lambda kv: (-kv[1], kv[0]))
-              if not (kind[kv[0]] == "entity" and (is_generic_term(kv[0]) or is_state_fragment(kv[0])
-                                                    or (skip and skip(kv[0], carriers[kv[0]]))))][:n]
-    return [{"term": t, "weight": round(w, 1), "kind": kind[t], "carriers": carriers[t],
-             "pivoted": t.casefold() in data["issued_pivots"]} for t, w in ranked]
+    return {
+        "tiers": tiers,
+        "totals": summary["tiers"],
+        "unscored": summary["unscored"],
+        "store": {"leads": summary["leads"], "raw_hits": summary["raw_hits"], "raw_records": summary["raw_records"]},
+        "summary": summary,
+        "issued_pivots": sorted(issued),
+        "topic_names": names,
+        "display_map": display_map,
+        "curated_leads": curated_leads,
+    }
 
 
 def _date(value: str | None) -> str:
@@ -153,6 +132,36 @@ def verification_level(ld: dict[str, Any]) -> str:
     return "Single outlet" if ld["tier"] == TIER_2 else "Unverified"
 
 
+def _fallback_curation(data: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """Compute curation in-memory only when build_brief() is called with synthetic dict fixtures."""
+    names = data.get("topic_names") or {}
+    issued = set(data.get("issued_pivots") or [])
+    by_topic: dict[str, list[dict[str, Any]]] = {}
+    for t in TIERS:
+        for ld in data["tiers"][t]:
+            by_topic.setdefault(ld["topic_id"], []).append({
+                "lead_id": ld["lead_id"],
+                "title": ld["title"],
+                "url": ld["url"],
+                "snippet": ld["snippet"],
+                "domain": ld["domain"],
+                "tier": ld["tier"],
+                "score": ld["score"],
+                "first_seen_at": ld["first_seen_at"],
+                "terms": ([("identifier", i) for i in ld["pivots"]["identifiers"]]
+                          + [("entity", e) for e in ld["pivots"]["entities"]]),
+            })
+    display_map: dict[str, dict[str, Any]] = {}
+    curated_leads: list[dict[str, Any]] = []
+    for tid, lds in sorted(by_topic.items()):
+        res = curate_topic(lds, names.get(tid) or tid, issued)
+        display_map.update(res["display"])
+        for r in res["leads"]:
+            curated_leads.append({"topic_id": tid, **r})
+    curated_leads.sort(key=lambda r: (-r["weight"], r["term"]))
+    return display_map, curated_leads[:8]
+
+
 # ------------------------------------------------------------ the brief
 
 
@@ -163,12 +172,22 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
     brief_id = "LH-" + now.strftime("%Y%m%d") + "-" + short_id(
         now.isoformat(), *sorted(ld["lead_id"] + str(ld["score"]) for t in TIERS for ld in data["tiers"][t]), n=6).upper()
     names = data.get("topic_names") or {}
+    summary = data.get("summary") or {}
+
+    if "display_map" in data and "curated_leads" in data:
+        display_map = data["display_map"]
+        curated_leads = data["curated_leads"]
+    else:
+        display_map, curated_leads = _fallback_curation(data)
 
     def topic_text(tid: str) -> str:
         return names.get(tid) or tid
 
     def headline(ld: dict[str, Any]) -> str:
-        return display_title(ld["title"], ld["url"], ld["snippet"], ld["domain"])
+        entry = display_map.get(ld["lead_id"])
+        if entry and entry.get("display_title"):
+            return entry["display_title"]
+        return fix_glyphs(ld["title"]) or ld["url"]
 
     topics = sorted({topic_text(ld["topic_id"]) for t in (TIER_1, TIER_2) for ld in data["tiers"][t]})
 
@@ -199,28 +218,36 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
             f"those clues two search paths each ({w['paths']} paths), and reached {w['findings']} further findings; "
             f"{w['crossings']} search(es) came back to something already on the web.")
     bottom = [" ".join(bl)]
+    rescore = summary.get("rescore")
+    if rescore:
+        bottom.append(
+            f"Scores were re-judged with code {rescore['code_commit']} on {rescore['date']}; "
+            f"the trail is from the original run."
+        )
     if summarizer and (t1 or t2):
         bottom.append("Machine summary (post-scoring, not verified): " + summarizer.summarize(TIER_1, t1 + t2))
 
-    # 2. Status table.
-    status_all = [{"topic": topic_text(ld["topic_id"]), "lead": headline(ld), "domain": ld["domain"], "tier": ld["tier"],
-               "score": f"{ld['score']:.1f}", "verification": verification_level(ld), "date": _date(ld["published_at"])}
-              for t in (TIER_1, TIER_2) for ld in data["tiers"][t]]
-
-    # Same page title on the same site (case and punctuation aside): one row, the best-scored one.
+    # 2. Status table: driven by stored lead_display group_rep / group_pages.
     status: list[dict[str, Any]] = []
-    by_key: dict[tuple[str, str], dict[str, Any]] = {}
-    for r in status_all:
-        key = (r["domain"], status_key(r["lead"]))
-        if key in by_key:
-            by_key[key]["pages"] += 1
-            continue
-        by_key[key] = r | {"pages": 1}
-        status.append(by_key[key])
-    for r in status:  # rows come verified first, then by score: the first of each title is its best
-        n = r.pop("pages")
-        if n > 1:
-            r["lead"] += f" ({n} pages)"
+    for t in (TIER_1, TIER_2):
+        for ld in data["tiers"][t]:
+            disp = display_map.get(ld["lead_id"])
+            if disp is not None and not disp.get("group_rep"):
+                continue
+            lead_label = headline(ld)
+            pages = disp.get("group_pages", 1) if disp is not None else 1
+            if pages > 1:
+                lead_label += f" ({pages} pages)"
+            status.append({
+                "topic": topic_text(ld["topic_id"]),
+                "lead": lead_label,
+                "domain": ld["domain"],
+                "tier": ld["tier"],
+                "score": f"{ld['score']:.1f}",
+                "verification": verification_level(ld),
+                "date": _date(ld["published_at"]),
+            })
+
     # 3. Signals.
     signals = []
     for ld in t1 + t2:  # layout never cuts text: tier 2 prints in full, only in a more compact style
@@ -254,35 +281,30 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
     # 4. Discarded.
     discarded = [f"{ld['score']:.1f} · {headline(ld)} ({ld['domain']}): {'; '.join(ld['reasons'])}" for ld in t3]
 
-    # 5. Leads as paste-ready research prompts.
+    # 5. Leads as paste-ready research prompts, strictly in stored rank order.
     leads = []
-    def topic_words_only(term: str, carriers: list[dict[str, Any]]) -> bool:
-        return only_topic_words(term, topic_text(carriers[0]["topic_id"]))
-
-    # generic names ('Business Services') and the topic's own words ('Data Broker') are left out
-    for p in top_pivots(data, skip=topic_words_only):
-        carriers = sorted(p["carriers"], key=lambda x: -x["score"])
-        topic = topic_text(carriers[0]["topic_id"])
-        scope = (f"Scope: reporting dated on or after {_date(min(c['first_seen_at'] for c in carriers))}. "
+    for p in curated_leads:
+        term_id = p["term"]
+        topic = topic_text(p.get("topic_id") or "")
+        scope = (f"Scope: reporting dated on or after {_date(p['first_seen'])}. "
                  if time_limited(topic) else "Scope: any date; the topic names no time window. ")
-        seen_on = sorted({c["domain"] for c in carriers})
-        best = carriers[0]
+        seen_on = p["domains"]
         confirm = ("an official record (NVD, a CISA KEV entry or the vendor's own advisory) naming it"
-                   if p["kind"] == "identifier" and p["term"].upper().startswith(("CVE", "GHSA"))
+                   if p["kind"] == "identifier" and term_id.upper().startswith(("CVE", "GHSA"))
                    else "a primary record (the official docket, bill page or filing) naming it"
                    if p["kind"] == "identifier"
                    else "a primary source that names it in connection with this topic")
-        bill = parse_bill(p["term"]) if p["kind"] == "identifier" else None
-        unknown_state = bool(bill and bill[0] is None)
-        state_note = (f"State unknown: first confirm which state's {p['term']} this is. "
+        unknown_state = bool(p.get("state_unknown"))
+        state_note = (f"State unknown: first confirm which state's {term_id} this is. "
                       if unknown_state else "")
         leads.append({
-            "term": p["term"] + (" (state unknown)" if unknown_state else ""),
+            "term_id": term_id,
+            "term": term_id + (" (state unknown)" if unknown_state else ""),
             "status": "already pivoted" if p["pivoted"] else "not yet pivoted",
             "prompt": (
-                f"Research \"{p['term']}\" in connection with \"{topic}\". {state_note}{scope}"
-                f"It currently appears in {len(carriers)} scored lead(s) on {', '.join(seen_on)}; the strongest is "
-                f"\"{headline(best)}\" ({best['url']}). Check: the primary source for this term, any filings or "
+                f"Research \"{term_id}\" in connection with \"{topic}\". {state_note}{scope}"
+                f"It currently appears in {p['carriers']} scored lead(s) on {', '.join(seen_on)}; the strongest is "
+                f"\"{p['best_title']}\" ({p['best_url']}). Check: the primary source for this term, any filings or "
                 f"advisories that name it, and coverage from outlets not listed here. Confirmed if {confirm} is found "
                 f"and matches the details above. Ruled out if the primary source contradicts them or the term only "
                 f"appears in copies of one original article. Report each finding with its URL and date."

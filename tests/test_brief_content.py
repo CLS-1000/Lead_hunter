@@ -7,7 +7,8 @@ from pipeline.extract import DEFAULT_ID_PATTERNS, extract_lead, find_identifiers
 from pipeline.investigate import topic_from_text
 from pipeline.models import TIER_1, TIER_2, TIER_3
 from pipeline.score import ScoringContext, score_lead
-from report.display import display_title, fix_glyphs, is_generic_term, is_junk_title, time_limited
+from pipeline.curate import display_title, is_generic_term, is_junk_title
+from report.display import fix_glyphs, time_limited
 from report.render_brief import build_brief, build_web, collect, render_html, render_markdown
 from tests.conftest import NOW
 from tests.helpers import make_record

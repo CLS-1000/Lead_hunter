@@ -1,7 +1,7 @@
 """Leads that say something, headlines that aren't boilerplate, one Status row per page title."""
 
 from pipeline.models import TIER_1
-from report.display import display_title, is_junk_title
+from pipeline.curate import display_title, is_junk_title
 from report.render_brief import build_brief
 from tests.conftest import NOW
 from tests.test_brief_content import _data, _ld
