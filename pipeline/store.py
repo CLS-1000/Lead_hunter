@@ -74,6 +74,23 @@ CREATE TABLE IF NOT EXISTS pivots (
   query_id TEXT PRIMARY KEY, term_type TEXT, term_value TEXT, parent_lead_id TEXT,
   topic_id TEXT, hop INTEGER, issued_at TEXT, run_id TEXT, query_text TEXT
 );
+-- Curation (pipeline/curate.py): the content decisions a brief shows, from topic_curated events.
+CREATE TABLE IF NOT EXISTS lead_display (
+  lead_id TEXT PRIMARY KEY, topic_id TEXT, display_title TEXT, title_group TEXT,
+  group_rep INTEGER NOT NULL DEFAULT 0, group_pages INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS term_curation (
+  topic_id TEXT NOT NULL, term_type TEXT NOT NULL, term_value TEXT NOT NULL, status TEXT NOT NULL,
+  reason TEXT, canonical TEXT, PRIMARY KEY (topic_id, term_type, term_value)
+);
+CREATE TABLE IF NOT EXISTS topic_leads (
+  topic_id TEXT NOT NULL, rank INTEGER NOT NULL, term TEXT NOT NULL, kind TEXT, weight REAL,
+  carriers INTEGER, domains TEXT, best_lead_id TEXT, best_title TEXT, best_url TEXT, first_seen TEXT,
+  pivoted INTEGER, state_unknown INTEGER, PRIMARY KEY (topic_id, term)
+);
+CREATE TABLE IF NOT EXISTS rescores (
+  rescored_at TEXT, code_commit TEXT, source TEXT, run_id TEXT
+);
 """
 
 
@@ -186,8 +203,31 @@ class Store:
                 "INSERT OR REPLACE INTO picks VALUES (?,?,?,?,?,?,?)",
                 (p["inv_id"], p["round"], p["node"], p.get("rank"), p.get("reason"), event["run_id"], event["ts"]),
             )
+        elif t == "topic_curated":
+            self._apply_curation(p)
+        elif t == "ledger_rescored":
+            self.db.execute("INSERT INTO rescores VALUES (?,?,?,?)",
+                            (p.get("rescored_at"), p.get("code_commit"), p.get("source"), event["run_id"]))
         else:
             raise ValueError(f"unknown event type {t!r}")
+
+    def _apply_curation(self, p: dict[str, Any]) -> None:
+        """A topic's curation replaces the previous one: the latest decisions are the ones in force."""
+        tid = p["topic_id"]
+        for tbl in ("lead_display", "term_curation", "topic_leads"):
+            self.db.execute(f"DELETE FROM {tbl} WHERE topic_id=?", (tid,))
+        self.db.executemany(
+            "INSERT OR REPLACE INTO lead_display VALUES (?,?,?,?,?,?)",
+            [(lid, tid, d["display_title"], d["title_group"], d["group_rep"], d["group_pages"])
+             for lid, d in sorted(p["display"].items())])
+        self.db.executemany(
+            "INSERT INTO term_curation VALUES (?,?,?,?,?,?)",
+            [(tid, r["term_type"], r["term_value"], r["status"], r["reason"], r["canonical"]) for r in p["terms"]])
+        self.db.executemany(
+            "INSERT INTO topic_leads VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            [(tid, r["rank"], r["term"], r["kind"], r["weight"], r["carriers"], json.dumps(r["domains"]),
+              r["best_lead_id"], r["best_title"], r["best_url"], r["first_seen"], r["pivoted"], r["state_unknown"])
+             for r in p["leads"]])
 
     def _apply_lead_observed(self, ld: dict[str, Any], first_novelty: float) -> None:
         lid, seen = ld["lead_id"], ld["fetched_at"]
@@ -451,7 +491,8 @@ class Store:
     def rebuild_index(self) -> int:
         """Drop and rebuild the SQLite index purely from the JSONL ledger."""
         with self.db:
-            for tbl in ("runs", "raw_records", "leads", "lead_evidence", "lead_terms", "pivots", "picks", "investigations"):
+            for tbl in ("runs", "raw_records", "leads", "lead_evidence", "lead_terms", "pivots", "picks", "investigations",
+                        "lead_display", "term_curation", "topic_leads", "rescores"):
                 self.db.execute(f"DELETE FROM {tbl}")
         n = 0
         for event in self.iter_ledger():

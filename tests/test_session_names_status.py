@@ -3,7 +3,7 @@ Status ignores phone numbers when matching titles."""
 
 from collectors.search_client import SearchClient
 from pipeline.models import TIER_1, TIER_2, TIER_3
-from report.display import is_state_fragment, status_key
+from pipeline.curate import is_state_fragment, status_key
 from report.render_brief import build_brief
 from tests.conftest import NOW
 from tests.test_brief_content import _data, _ld

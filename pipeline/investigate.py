@@ -28,6 +28,7 @@ from pipeline.bills import compatible, parse_bill, qualify_identifiers, session_
 from pipeline.canonical import normalize_identifier, short_id
 from pipeline.code_citations import find_citations
 from pipeline.config import build_watchlist_queries
+from pipeline.curate import curate_store
 from pipeline.extract import DEFAULT_ID_PATTERNS, find_identifiers
 from pipeline.federal_bills import parse_federal
 from pipeline.federal_bills import search_text as federal_search_text
@@ -258,6 +259,8 @@ class Investigation:
         st.paths = [{"query_id": q.query_id, "term": q.term, "path": q.angle.removeprefix("path_"),
                      "text": q.text} for q in path_qs]
 
+        # the content decisions behind the brief are made here and stored, never by the report
+        curate_store(self.store, self.inv_id, self.topic["topic"], rid)
         # finished_at is the wall clock: "now" may be pinned (--now, replays) for scoring only
         finished = datetime.now(UTC).replace(microsecond=0).isoformat()
         self.store.append("run_finished", {"finished_at": finished, "stats": st.as_dict(),

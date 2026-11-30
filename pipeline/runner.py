@@ -18,6 +18,7 @@ from pipeline.config import build_watchlist_queries, resolve_path, topic_by_id
 from pipeline.extract import extract_lead
 from pipeline.models import Extracted, Lead, Query, RawRecord
 from pipeline.score import score_lead
+from pipeline.curate import curate_all
 from pipeline.store import Store
 
 log = logging.getLogger("lead_hunter")
@@ -66,6 +67,9 @@ class Runner:
             self._collect(queries, stats)
         elif mode != "report-only":
             raise ValueError(f"unknown mode {mode!r}")
+        # the content decisions behind a brief are made here and stored, never by the report
+        curate_all(self.store, {w["id"]: w.get("topic") or w["id"] for w in self.cfg.get("watchlist", [])},
+                   self.run_id)
         self.store.append("run_finished", {"finished_at": datetime.now(UTC).replace(microsecond=0).isoformat(),
                                             "stats": stats.as_dict(),
                                             "search": {"dropped": self.client.stats.get("dropped", {}),

@@ -15,9 +15,9 @@ import math
 import re
 from typing import Any
 
-from pipeline.models import TIER_1, TIER_2
+from pipeline.models import TIER_1, TIER_2, TIER_3
 from pipeline.store import Store
-from report.display import display_title
+from report.display import fix_glyphs
 
 USABLE = (TIER_1, TIER_2)
 PATH_LABEL = {"path_primary": "official record", "path_corroboration": "independent coverage"}
@@ -36,13 +36,15 @@ def build_web(store: Store, inv_id: str, max_leads: int = 10) -> dict[str, Any] 
         return None
     picks = {(r["round"], r["node"]): r for r in store.db.execute(
         "SELECT * FROM picks WHERE inv_id=? ORDER BY picked_at, rank", (inv_id,))}
+    titles = {r[0]: r[1] for r in store.db.execute(
+        "SELECT lead_id, display_title FROM lead_display WHERE topic_id=?", (inv_id,))}
     nodes: dict[str, dict[str, Any]] = {}
     edges: list[dict[str, str]] = []
 
     def lead_node(row: Any, kind: str) -> str:
         nid = f"lead:{row['lead_id']}"
         if nid not in nodes:
-            label = display_title(row["title"], row["normalized_url"], row["snippet"], row["domain"])
+            label = titles.get(row["lead_id"]) or fix_glyphs(row["title"]) or row["normalized_url"]
             nodes[nid] = {"id": nid, "kind": kind, "label": label,
                           "url": row["normalized_url"], "tier": row["tier"], "score": row["score"],
                           "lead_id": row["lead_id"], "picked": None}
@@ -133,11 +135,13 @@ def trail_lines(web: dict[str, Any]) -> list[tuple[int, str]]:
         if k == "topic":
             return f"Topic: {n['label']}"
         if k in ("lead", "finding"):
-            mark = "verified" if n["tier"] == TIER_1 else "unverified"
+            mark = "verified" if n["tier"] == TIER_1 else ("discarded" if n["tier"] == TIER_3 else "unverified")
+            disc = " (now discarded)" if n["tier"] == TIER_3 else ""
             base = f"{'Lead' if k == 'lead' else 'Finding'}: {n['label']} ({mark}, score {n['score']:.1f}) {n['url']}"
             if cross:
-                return f"Crosses back to: {n['label']} ({mark}, score {n['score']:.1f})"
-            return base + (f". Picked: {n['picked']}" if n["picked"] else (". Not followed" if k == "lead" else ""))
+                return f"Crosses back to: {n['label']} ({mark}, score {n['score']:.1f}){disc}"
+            tail = f". Picked: {n['picked']}" if n['picked'] else (". Not followed" if k == "lead" else "")
+            return base + tail + disc
         if k == "clue":
             follow = f"Picked for two paths: {n['picked']}" if n["picked"] else "Not given paths"
             return f"Clue ({n['term_type']}): {n['label']}. {follow}"
