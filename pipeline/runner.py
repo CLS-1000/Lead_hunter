@@ -45,7 +45,8 @@ class Runner:
         self.compiler = compiler or build_compiler(cfg)
         self.now = (now or datetime.now(UTC)).replace(microsecond=0)
         self.now_iso = self.now.isoformat()
-        self.run_id = "run_" + self.now.strftime("%Y%m%dT%H%M%SZ") + "_" + short_id(self.now_iso, cfg.get("_config_hash", ""), n=6)
+        base = "run_" + self.now.strftime("%Y%m%dT%H%M%SZ") + "_" + short_id(self.now_iso, cfg.get("_config_hash", ""), n=6)
+        self.run_id = unique_run_id(store, base)
         self.search_adapter = SearchAdapter(client)
 
     # ------------------------------------------------------------------ modes
@@ -181,6 +182,22 @@ class Runner:
         if ttype == "domain":
             return v in {d.casefold() for d in topic.get("target_domains", [])} or v == "local-file"
         return v in {x.casefold() for x in (*topic.get("entities", []), *topic.get("identifiers", []))}
+
+
+def unique_run_id(store: Store, base: str) -> str:
+    """`base` unless a run with that ID is already on file; then `base-r2`, `base-r3`, ...
+
+    The base ID comes from "now" and the config hash, so two runs pinned to the same --now
+    (a replay-only run defaults to the recorded time) would otherwise share one run ID and
+    write the same event IDs into the ledger. A first run keeps the plain base ID."""
+    taken = {r[0] for r in store.db.execute(
+        "SELECT run_id FROM runs WHERE run_id = ? OR run_id LIKE ?", (base, base + "-r%"))}
+    if base not in taken:
+        return base
+    n = 2
+    while f"{base}-r{n}" in taken:
+        n += 1
+    return f"{base}-r{n}"
 
 
 def lead_from_row(row: Any) -> Lead:

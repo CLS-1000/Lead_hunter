@@ -167,3 +167,25 @@ def test_glyph_repair_leaves_the_evidence_hash_alone(cfg):
     assert evidence_hash("search", payload) == before
     rec = make_record("https://x.org/a", title="informaΘon", snippet="hΣps")
     assert rec.payload["title"] == "informaΘon"   # stored evidence keeps the bytes as received
+
+
+# no silent cap ------------------------------------------------------------------------------------
+
+def test_collect_keeps_every_lead_and_counts_match(cfg, store, client):
+    """The brief never drops leads for length: what's on file is what's shown and counted."""
+    from pipeline.runner import Runner
+    Runner(cfg, store, client, now=NOW).run("watchlist")
+    data = collect(store)
+    on_file = {t: n for t, n in store.db.execute("SELECT tier, COUNT(*) FROM leads WHERE tier IS NOT NULL GROUP BY tier")}
+    assert {t: len(v) for t, v in data["tiers"].items() if v} == on_file
+    assert not any(data["omitted"].values())
+
+
+def test_unverified_count_uses_the_full_total():
+    leads = [_ld(f"ld_{i:03d}", f"Zeta Registry item {i}") for i in range(45)]
+    data = _data(leads) | {"display_map": {}, "curated_leads": [], "summary": {}}
+    data["tiers"][TIER_2] = data["tiers"][TIER_2][:5]      # a shortened preview
+    data["omitted"] = {TIER_1: 0, TIER_2: 40, TIER_3: 0}
+    text = " ".join(build_brief(data, now=NOW)["bottom_line"])
+    assert "The 45 unverified leads" in text
+    assert "40 unverified lead(s) are on file but not shown" in text

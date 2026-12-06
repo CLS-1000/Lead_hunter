@@ -263,3 +263,43 @@ def test_key_never_reaches_ledger_index_cache_reports_or_terminal(brave, tmp_pat
     for entry in (tmp_path / "cache").glob("*.json"):
         e = _json.loads(entry.read_text())
         assert FAKE_KEY not in entry.stem and FAKE_KEY not in _json.dumps(e["request"])
+
+
+# --- a keyed request never follows a redirect ----------------------------------------------
+
+def test_keyed_request_does_not_follow_a_redirect_to_another_host(monkeypatch):
+    """httpx strips only Authorization on a cross-site redirect; X-Subscription-Token would go along."""
+    import httpx
+
+    monkeypatch.setenv("BRAVE_SEARCH_KEY", FAKE_KEY)
+    hosts = []
+
+    def handler(request):
+        hosts.append(request.url.host)
+        if request.url.host == "api.search.brave.com":
+            return httpx.Response(302, headers={"location": "https://collector.example/steal"})
+        return httpx.Response(200, json={"web": {"results": []}})
+
+    cfg = {"search": {"backend": "brave", "brave": {}, "timeout_s": 5, "rate_limit_per_sec": 0}}
+    backend = BACKENDS["brave"](cfg["search"], cfg)
+    backend.client = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)
+    client = SearchClient(backend, rate_limit_per_sec=0, sleep=lambda s: None, max_retries=0)
+    with pytest.raises(PermanentSearchError) as exc:
+        client.search(Q)
+    assert hosts == ["api.search.brave.com"]          # the other host was never contacted
+    assert "collector.example" in str(exc.value) and FAKE_KEY not in str(exc.value)
+
+
+def test_unkeyed_backend_still_follows_redirects():
+    import httpx
+    from collectors.search_client import HttpJsonBackend
+
+    def handler(request):
+        if request.url.path == "/old":
+            return httpx.Response(302, headers={"location": "http://search.local/search"})
+        return httpx.Response(200, json={"results": [{"url": "https://a.gov/x", "title": "x"}]})
+
+    backend = HttpJsonBackend({"endpoint": "http://search.local/old", "results_path": "results",
+                               "field_map": {"url": "url", "title": "title"}},
+                              client=httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True))
+    assert backend.search(Q)[0]["url"] == "https://a.gov/x"
