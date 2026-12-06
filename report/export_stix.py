@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -85,7 +86,7 @@ def lead_to_report(row: Any) -> dict[str, Any]:
         "created_by_ref": IDENTITY_ID,
         "created": created,
         "modified": modified,
-        "name": row["title"] or row["normalized_url"],
+        "name": row["title"] or url or row["lead_id"],  # never a file:// path
         "description": desc,
         "published": published,
         "report_types": ["threat-report"],
@@ -114,7 +115,14 @@ def export_bundle(store: Store, path: str | Path, *, tiers: tuple[str, ...] = (T
               "objects": ([IDENTITY] if objects else []) + objects}
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(bundle, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)  # atomic: the console never reads a half-written bundle
+    # own temp file per export, in the destination folder, then an atomic rename: the console
+    # never reads a half-written bundle, and two exports to one path can't share a temp file
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(bundle, indent=2, ensure_ascii=False))
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
     return {"exported": len(objects), "skipped_loop": skipped_loop, "skipped_no_cve": skipped_noid}
