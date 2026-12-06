@@ -14,6 +14,8 @@ uv run run.py --mode report-only --json     # re-render the World State Brief (+
 uv run run.py --mode report-only --export-stix reports/lead_hunter.stix.json   # hand leads to threat-signal-console
 uv run run.py --mode watchlist --dry-run    # query plan + preview, writes nothing
 uv run run.py --rebuild-index               # rebuild SQLite from the JSONL ledger
+uv run run.py --verify-ledger               # read-only: chain, event IDs, index vs ledger (exit 0 OK, 2 WARN, 1 FAIL)
+uv run run.py --mode report-only --rescore  # rescore every lead at --now (or now), then write the brief
 uv run run.py --mode watchlist --now 2026-11-21T12:00:00Z   # pin "now" for reproducible scores
 ```
 
@@ -52,7 +54,7 @@ uv run run.py --backend searxng --mode investigate --topic "your topic" --search
 - **record** (default): a request already in the cache is served from it, and anything else goes live and is saved.
 - **replay-only:** never goes live. A missing entry stops the run with `search cache miss: ...` and exit code 3. It's never treated as "no results".
 - **Dates in replays:** query text carries the resolved date (`after:2026-11-15`), and the date stays in the key. Each new entry records `run_now`, the recording run's "now". In replay-only mode without `--now`, the replay uses that time when every entry agrees on it, so it sends byte-identical requests. Otherwise it stops with exit 2 and lists the recorded times to pass as `--now`. Entries recorded before `run_now` existed always need `--now`.
-- **Provenance:** every `raw_hit` in the ledger carries `retrieval`, with `{"source": "cache"}` or `{"source": "live"}`, plus the cache key and live `fetched_at` when a cache is in use. A query that only one run sent is a live, `record`-mode entry in that run's ledger.
+- **Provenance:** every `raw_hit` in the ledger carries `retrieval`, with `{"source": "cache"}` or `{"source": "live"}`, plus `fetched_at`, when the response really arrived (wall clock), and the cache key when a cache is in use. The record's own `fetched_at` is the run's "now", which `--now` can pin. A query that only one run sent is a live, `record`-mode entry in that run's ledger.
 
 Out of the box it runs offline against `config/fixtures/sample_results.json`. That file is **synthetic** data: the `CVE-2099-*` and `HB 9999` identifiers and stories are made up.
 
@@ -77,7 +79,14 @@ Out of the box it runs offline against `config/fixtures/sample_results.json`. Th
 ## How the guarantees work
 
 - **Run IDs:** a run's ID comes from its "now" and the config hash. A second run at the same "now" (two `--now` runs, or a replay-only run, which defaults to the recorded time) gets `-r2`, then `-r3`, so run IDs and event IDs never repeat in the ledger.
-- **Append-only:** each change is first written to `data/ledger.jsonl` (with `fsync`) and only then applied to SQLite. If the SQLite step fails, the event is already on disk, and `--rebuild-index` replays the ledger into a fresh index. A torn final line makes the rebuild stop with an error instead of being skipped.
+- **Append-only:** each change is first written to `data/ledger.jsonl` (with `fsync`) and only then applied to SQLite. If the SQLite step fails, the event is already on disk, and `--rebuild-index` replays the ledger into a fresh index. A torn final line makes the rebuild stop with an error instead of being skipped, and a ledger that ends mid-line is refused for writing (exit 4).
+- **Hash chain:** every event carries `prev_hash`, the sha256 of the previous line's exact bytes. An empty ledger starts from 64 zeros. In a ledger with older lines written before the chain existed, the first chained event anchors to the sha256 of the whole file before it, so editing, deleting or inserting any line, old or new, breaks the chain. Older lines are never rewritten.
+- **One writer at a time:** a run takes an exclusive lock on `data/ledger.jsonl.lock` before it reserves its run ID, and holds it until it ends. A second run on the same ledger stops at once with exit 4. Reading the ledger (another index, `--verify-ledger`) needs no lock.
+- **Atomic rebuild:** `--rebuild-index` builds the new index in a temporary file and swaps it in only when every event has applied. A failure leaves the old index as it was.
+- **Failed runs:** a run that crashes or is interrupted writes `run_failed` with the error before stopping, so no run starts and silently never ends.
+- **Schema version:** the index records its schema version. An index from a different version stops a run with the command to rebuild it.
+- **`--verify-ledger`:** read-only. It checks that every line is complete JSON, the hash chain, and that event IDs are unique, then replays the ledger into a temporary index and compares it with the one on disk (each lead's score, tier and hit count; raw records; runs). Repeated event IDs among older, unchained events are a WARN: ledgers written before run IDs were made unique can hold them. A broken chain, a torn or corrupt line, or an index that differs from the ledger is a FAIL.
+- **`--rescore`:** with report-only, rescores every lead at `--now` (or now) before writing the brief. Otherwise a lead is rescored only when a run touches it, so recency can go stale. Investigation leads are judged against their own topic from the index. Only changed scores are written.
 - **Evidence fingerprint:** `raw_hash` covers only the evidence fields (`pipeline/canonical.evidence_key`), never how a result was found, how it ranked, or its triage state. Search hits hash the normalized URL, title and date; feeds add the item text; local files hash the whole file; console records hash the console's own observation ID and content hash. The full payload is still stored. If evidence already on file turns up under a new path (a moved file), it stays with its original lead. Records carry `hash_version` (now 2).
 - **Dedup:** each lead is identified by `canonical_hash`, the hash of the normalized URL. Normalization treats http and https as the same and drops `www.`, tracking params, fragments and default ports. Re-running a watchlist bumps `hit_count` and `last_seen_at` and keeps the earliest `first_seen_at`. It never adds a second row for the same lead. `raw_hash` covers only the payload, so the same result found by five queries counts as one distinct payload with five hits.
 - **Tiers:** a high score alone never verifies a lead. `tier_1_verified` needs score ≥ `tier_1_min_score` **and** one of these:
@@ -241,7 +250,7 @@ path = "/path/to/lead_hunter/reports/lead_hunter.stix.json"
 3. **Rate limiting** applies per client process. The fixture backend skips pacing.
 4. **Dates.** `published_at` comes only from what the source provides, as ISO-8601 or RFC-2822. Dates found inside the text go into `extracted.dates` and are never used as the publish date.
 5. **Candidate entities** come from a simple capitalized-phrase pass over the snippet, not the title, because Title Case titles are mostly noise. It's deterministic but rough. A real NER model would slot into `pipeline/extract.candidate_entities`.
-6. **RSS and local docs.** `RssAdapter` accepts an injectable `fetch_bytes`, so you can swap in caching or auth. `local_documents` reads `.txt`, `.md`, `.html` and `.json` files from a folder and gives them `file://` provenance at 0.5 credibility.
+6. **RSS and local docs.** `RssAdapter` accepts an injectable `fetch_bytes`, so you can swap in caching or auth. A feed larger than `max_bytes` (default 10 MB) is refused without reading past the limit. `local_documents` reads `.txt`, `.md`, `.html` and `.json` files from a folder and gives them `file://` provenance at 0.5 credibility.
 
 ## Data
 

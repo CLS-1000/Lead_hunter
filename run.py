@@ -19,7 +19,8 @@ from collectors.search_client import SearchClient
 from pipeline.config import build_watchlist_queries, load_config, resolve_path
 from pipeline.investigate import Investigation, topic_from_text
 from pipeline.runner import Runner
-from pipeline.store import Store
+from pipeline.ledger_check import format_report, verify_ledger
+from pipeline.store import LedgerLocked, LedgerTorn, Store
 from report.export_stix import export_bundle
 from report.render_brief import build_brief, build_web, collect, render_markdown, write_report
 
@@ -49,6 +50,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="record (default): cache hit if present, else live + save. "
                         "replay-only: never go live; a missing entry stops the run with an error")
     p.add_argument("--rebuild-index", action="store_true", help="rebuild SQLite from the JSONL ledger, then exit")
+    p.add_argument("--verify-ledger", action="store_true",
+                   help="read-only: check the ledger's lines, hash chain and event IDs, and that the index "
+                        "matches it; exit 0 OK, 2 WARN, 1 FAIL")
+    p.add_argument("--rescore", action="store_true",
+                   help="report-only: rescore every lead at --now (or now) before writing the brief")
     p.add_argument("--now", help="ISO timestamp to use as 'now' (reproducible scoring)")
     p.add_argument("-v", "--verbose", action="store_true")
     return p.parse_args(argv)
@@ -65,11 +71,17 @@ def main(argv: list[str] | None = None) -> int:
     elif args.search_cache_mode != "record":
         print("--search-cache-mode needs --search-cache DIR", file=sys.stderr)
         return 2
+    if args.rescore and args.mode != "report-only":
+        print("--rescore works with --mode report-only", file=sys.stderr)
+        return 2
     try:
         return _main(args, cfg)
     except SearchCacheMiss as exc:
         print(f"search cache miss: {exc}", file=sys.stderr)
         return 3
+    except (LedgerLocked, LedgerTorn) as exc:
+        print(str(exc), file=sys.stderr)
+        return 4
 
 
 def _main(args: argparse.Namespace, cfg: dict) -> int:
@@ -91,14 +103,24 @@ def _main(args: argparse.Namespace, cfg: dict) -> int:
     if cache_cfg:
         cache_cfg["run_now"] = now.replace(microsecond=0).isoformat()
     st = cfg.get("storage", {})
+    if args.verify_ledger:
+        jsonl = resolve_path(cfg, st.get("jsonl_path", "data/ledger.jsonl"))
+        report = verify_ledger(jsonl, resolve_path(cfg, st.get("sqlite_path", "data/index.sqlite")))
+        print(format_report(report, jsonl))
+        return {"OK": 0, "WARN": 2}.get(report["status"], 1)
     store = Store(resolve_path(cfg, st.get("jsonl_path", "data/ledger.jsonl")),
                   resolve_path(cfg, st.get("sqlite_path", "data/index.sqlite")), dry_run=args.dry_run)
 
     with store:
         if args.rebuild_index:
+            store.acquire()  # no run may write while the index is swapped
             n = store.rebuild_index()
             print(f"rebuilt index from {n} ledger events -> {store.counts()}")
             return 0
+        if not store.schema_is_current():
+            print(f"the index at {store.sqlite_path} has schema version {store.schema_version_on_file}; this code "
+                  f"needs a rebuild: uv run run.py --rebuild-index", file=sys.stderr)
+            return 2
 
         if args.dry_run and args.mode == "watchlist":
             qs = build_watchlist_queries(cfg, now)
@@ -134,7 +156,10 @@ def _main(args: argparse.Namespace, cfg: dict) -> int:
                 print(f"  path  {p['path']:<13} {p['text']}")
             cfg = inv.cfg  # brief needs the ad hoc topic
         runner = Runner(cfg, store, SearchClient.from_config(cfg), now=now)
-        stats = runner.run(args.mode, top_pivots=args.top_pivots) if args.mode != "investigate" else None
+        stats = (runner.run(args.mode, top_pivots=args.top_pivots, rescore_all=args.rescore)
+                 if args.mode != "investigate" else None)
+        if args.rescore:
+            print(f"{runner.run_id} [report-only] rescored at {runner.now_iso}: {stats.rescored} lead(s) changed")
         if args.mode not in ("report-only", "investigate"):
             print(f"{runner.run_id} [{args.mode}] " + json.dumps(stats.as_dict()))
             print_dropped(runner.client)

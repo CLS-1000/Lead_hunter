@@ -377,7 +377,11 @@ class SearchClient:
         ({"source": "live"} or {"source": "cache", ...}), recorded on every raw hit."""
         if self.cache is None:
             raw_results = self._with_retries(lambda: self.backend.search(query))
-            return normalize_results(raw_results, self.max_results, {"source": "live"}, self.stats["dropped"])
+            # when the response really arrived (wall clock): the record's own fetched_at is the
+            # run's "now", which --now may pin for reproducible scoring
+            fetched_at = datetime.now(UTC).replace(microsecond=0).isoformat()
+            return normalize_results(raw_results, self.max_results, {"source": "live", "fetched_at": fetched_at},
+                                     self.stats["dropped"])
 
         b = self.backend
         request = b.request_for(query)

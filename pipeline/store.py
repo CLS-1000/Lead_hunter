@@ -8,11 +8,23 @@ The ledger is the source of truth. If step 2 fails, the event is still on disk
 and `rebuild_index()` replays the ledger into a fresh index. SQLite holds the
 canonical/deduplicated view (one row per canonical_hash) for fast queries.
 
-Event types: run_started, raw_hit, lead_observed, lead_scored, pivot_issued, run_finished.
+Integrity (hash_chain_version 1):
+  * Every event written carries `prev_hash`: the sha256 of the previous ledger line's
+    exact UTF-8 bytes (no newline). The first chained event in a ledger that already
+    holds older, unchained lines anchors to the sha256 of the whole file before it,
+    so editing any earlier line breaks the chain too. An empty ledger starts from
+    GENESIS_HASH. Older lines are never rewritten. `verify_ledger()` checks it.
+  * Writing takes an exclusive lock on `<ledger>.lock` (fcntl, held until close), so
+    two processes can't interleave lines or reserve the same run ID.
+  * A ledger whose last line has no newline (a torn write) is refused for appending.
+
+Event types: run_started, raw_hit, lead_observed, lead_scored, pivot_issued, run_finished,
+run_failed, investigation_started, investigation_pick, topic_curated, ledger_rescored.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -26,6 +38,26 @@ from pipeline.canonical import normalize_text
 from pipeline.models import Lead, RawRecord, ScoreResult
 from pipeline.bills import parse_bill
 from pipeline.score import ScoringContext
+
+try:  # POSIX (Linux, WSL, macOS); on Windows-native Python the lock is skipped
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None  # type: ignore[assignment]
+
+GENESIS_HASH = "0" * 64
+SCHEMA_VERSION = "1"  # bump with any change to SCHEMA; an older index then needs --rebuild-index
+
+
+class LedgerLocked(RuntimeError):
+    """Another lead_hunter process is writing to this ledger."""
+
+
+class LedgerTorn(RuntimeError):
+    """The ledger's last line has no newline (a crash mid-write); appending would glue lines."""
+
+
+def line_hash(line: str) -> str:
+    return hashlib.sha256(line.encode("utf-8")).hexdigest()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -91,6 +123,7 @@ CREATE TABLE IF NOT EXISTS topic_leads (
 CREATE TABLE IF NOT EXISTS rescores (
   rescored_at TEXT, code_commit TEXT, source TEXT, run_id TEXT
 );
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
 
 
@@ -105,6 +138,8 @@ class Store:
         self.dry_run = dry_run
         self.dry_events: list[dict[str, Any]] = []
         self._seq = 0
+        self._lock_fh = None
+        self._prev_hash: str | None = None  # chain head, read from the ledger on first append
         if dry_run:
             # Work on an in-memory copy so dedup/novelty reflect real state,
             # but nothing touches disk.
@@ -120,10 +155,46 @@ class Store:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(SCHEMA)
+        self.schema_version_on_file = self._init_schema(self.db)
+
+    @staticmethod
+    def _init_schema(db: sqlite3.Connection) -> str:
+        """Create missing tables; return the index's schema version (a new or pre-versioning
+        index is stamped with the current one: it was built by this schema)."""
+        db.executescript(SCHEMA)
+        with db:
+            db.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)", (SCHEMA_VERSION,))
+        return db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0]
+
+    def schema_is_current(self) -> bool:
+        return self.schema_version_on_file == SCHEMA_VERSION
+
+    @property
+    def lock_path(self) -> Path:
+        return self.jsonl_path.with_name(self.jsonl_path.name + ".lock")
+
+    def acquire(self) -> None:
+        """Take the ledger's write lock for the rest of this Store's life. Called before a
+        run reserves its run ID and before the first append; a second writer fails fast."""
+        if self.dry_run or self._lock_fh is not None:
+            return
+        fh = self.lock_path.open("a+")
+        if fcntl is not None:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                fh.close()
+                raise LedgerLocked(f"another lead_hunter run is writing to {self.jsonl_path} "
+                                   f"(lock {self.lock_path}); wait for it to finish") from None
+        self._lock_fh = fh
 
     def close(self) -> None:
         self.db.close()
+        if self._lock_fh is not None:
+            if fcntl is not None:
+                fcntl.flock(self._lock_fh.fileno(), fcntl.LOCK_UN)
+            self._lock_fh.close()
+            self._lock_fh = None
 
     def __enter__(self) -> "Store":
         return self
@@ -134,12 +205,16 @@ class Store:
     # ------------------------------------------------------------ write path
 
     def append(self, event_type: str, payload: dict[str, Any], run_id: str) -> dict[str, Any]:
+        self.acquire()
+        if self._prev_hash is None:
+            self._prev_hash = self._chain_head()
         self._seq += 1
         event = {
             "event_id": f"{run_id}:{self._seq:06d}",
             "event_type": event_type,
             "run_id": run_id,
             "ts": utc_now_iso(),
+            "prev_hash": self._prev_hash,
             "payload": payload,
         }
         line = json.dumps(event, sort_keys=True, ensure_ascii=False)
@@ -150,9 +225,27 @@ class Store:
                 fh.write(line + "\n")
                 fh.flush()
                 os.fsync(fh.fileno())
+        self._prev_hash = line_hash(line)
         with self.db:  # one transaction per event
             self._apply(event)
         return event
+
+    def _chain_head(self) -> str:
+        """The prev_hash for the next event: sha256 of the last line if it's chained; the
+        sha256 of the whole file if the ledger so far is older, unchained lines (the anchor);
+        GENESIS_HASH for an empty ledger."""
+        if not self.jsonl_path.exists() or self.jsonl_path.stat().st_size == 0:
+            return GENESIS_HASH
+        data = self.jsonl_path.read_bytes()
+        if not data.endswith(b"\n"):
+            raise LedgerTorn(f"{self.jsonl_path} ends mid-line (a crash during a write?). "
+                             f"Check it with --verify-ledger before writing to it again.")
+        last = data.rstrip(b"\n").rsplit(b"\n", 1)[-1]
+        try:
+            chained = "prev_hash" in json.loads(last)
+        except ValueError as exc:
+            raise LedgerTorn(f"{self.jsonl_path}: last line is not valid JSON") from exc
+        return hashlib.sha256(last).hexdigest() if chained else hashlib.sha256(data).hexdigest()
 
     def _apply(self, event: dict[str, Any]) -> None:
         p, t = event["payload"], event["event_type"]
@@ -165,6 +258,11 @@ class Store:
             self.db.execute(
                 "UPDATE runs SET finished_at=?, stats=? WHERE run_id=?",
                 (p.get("finished_at"), json.dumps(p.get("stats", {})), event["run_id"]),
+            )
+        elif t == "run_failed":
+            self.db.execute(
+                "UPDATE runs SET finished_at=?, stats=? WHERE run_id=?",
+                (p.get("failed_at"), json.dumps({"failed": p.get("error", "")}), event["run_id"]),
             )
         elif t == "raw_hit":
             r = p["record"]
@@ -489,14 +587,46 @@ class Store:
                     raise ValueError(f"corrupt ledger line {n} in {self.jsonl_path}") from exc
 
     def rebuild_index(self) -> int:
-        """Drop and rebuild the SQLite index purely from the JSONL ledger."""
-        with self.db:
-            for tbl in ("runs", "raw_records", "leads", "lead_evidence", "lead_terms", "pivots", "picks", "investigations",
-                        "lead_display", "term_curation", "topic_leads", "rescores"):
-                self.db.execute(f"DELETE FROM {tbl}")
+        """Rebuild the SQLite index purely from the JSONL ledger.
+
+        The new index is built in a temporary file next to the old one and swapped in only
+        when every event has applied, so a failure (a corrupt line, an unknown event) leaves
+        the old index exactly as it was."""
+        if self.dry_run:
+            fresh = sqlite3.connect(":memory:")
+        else:
+            tmp = self.sqlite_path.with_name(f"{self.sqlite_path.name}.rebuild-{os.getpid()}")
+            for f in (tmp, Path(f"{tmp}-wal"), Path(f"{tmp}-shm"), Path(f"{tmp}-journal")):
+                f.unlink(missing_ok=True)
+            fresh = sqlite3.connect(tmp)
+        fresh.row_factory = sqlite3.Row
+        fresh.executescript(SCHEMA)
+        with fresh:
+            fresh.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)", (SCHEMA_VERSION,))
+        old, self.db = self.db, fresh
         n = 0
-        for event in self.iter_ledger():
-            with self.db:
-                self._apply(event)
-            n += 1
+        try:
+            for event in self.iter_ledger():
+                with self.db:
+                    self._apply(event)
+                n += 1
+        except BaseException:
+            self.db = old
+            fresh.close()
+            if not self.dry_run:
+                tmp.unlink(missing_ok=True)
+            raise
+        if self.dry_run:
+            old.close()
+        else:
+            fresh.close()
+            old.close()
+            os.replace(tmp, self.sqlite_path)
+            for f in (Path(f"{self.sqlite_path}-wal"), Path(f"{self.sqlite_path}-shm")):
+                f.unlink(missing_ok=True)  # the old index's WAL must never be applied to the new file
+            self.db = sqlite3.connect(self.sqlite_path)
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA synchronous=NORMAL")
+            self.db.row_factory = sqlite3.Row
+        self.schema_version_on_file = SCHEMA_VERSION
         return n
