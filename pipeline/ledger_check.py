@@ -57,11 +57,18 @@ def check_chain(data: bytes) -> dict[str, Any]:
     for n, raw in enumerate(lines, start=1):
         start, offset = offset, offset + len(raw) + 1
         if not raw.strip():
+            if chain_started:  # the writer never writes blank lines; one inside the chain was added
+                problems.append(("FAIL", f"line {n}: a blank line inside the chain"))
             continue
         try:
             ev = json.loads(raw)
         except ValueError:
             problems.append(("FAIL", f"line {n}: not valid JSON"))
+            prev_line, prev_chained = raw, False
+            continue
+        if not isinstance(ev, dict) or not isinstance(ev.get("event_id"), str) \
+                or not isinstance(ev.get("prev_hash", ""), str):
+            problems.append(("FAIL", f"line {n}: not a ledger event (a JSON object with a string event_id)"))
             prev_line, prev_chained = raw, False
             continue
         n_events += 1
@@ -86,8 +93,12 @@ def check_chain(data: bytes) -> dict[str, Any]:
         prev_line, prev_chained = raw, "prev_hash" in ev
     rep_chained = sum(c - 1 for c in ids_chained.values() if c > 1)
     rep_legacy = sum(c - 1 for c in ids_legacy.values() if c > 1)
+    overlap = sorted(set(ids_chained) & set(ids_legacy))
     if rep_chained:
         problems.append(("FAIL", f"{rep_chained} repeated event ID(s) among chained events"))
+    if overlap:
+        problems.append(("FAIL", f"{len(overlap)} chained event ID(s) repeat an older event's ID "
+                                 f"(e.g. {overlap[0]})"))
     if rep_legacy:
         problems.append(("WARN", f"{rep_legacy} repeated event ID(s) among older, unchained events "
                                  f"(written before run IDs were made unique; left as they are)"))
@@ -95,20 +106,45 @@ def check_chain(data: bytes) -> dict[str, Any]:
             "chain_starts_at_line": chain_start_line, "problems": problems}
 
 
-def _snapshot(db: sqlite3.Connection) -> dict[str, Any]:
-    db.row_factory = sqlite3.Row
-    leads = {r["lead_id"]: (r["score"], r["tier"], r["hit_count"], r["first_seen_at"])
-             for r in db.execute("SELECT lead_id, score, tier, hit_count, first_seen_at FROM leads")}
-    count = lambda t: db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # noqa: E731
-    return {"leads": leads, "raw_records": count("raw_records"), "runs": count("runs")}
+# What the index must agree with the ledger on, row by row: table -> (key column, compared columns)
+COMPARED = {
+    "leads": ("lead_id", "score, tier, tier_reasons, hit_count, first_seen_at, last_seen_at, query_ids, "
+                         "parent_lead_id, hop, normalized_url"),
+    "raw_records": ("raw_hash", "source_url, adapter, first_fetched_at, last_fetched_at, seen_count"),
+    "runs": ("run_id", "mode, started_at, finished_at, config_hash, stats"),
+}
 
 
-def compare_index(jsonl_path: Path, sqlite_path: Path) -> list[tuple[str, str]]:
-    """Step 4: replay the ledger into a temporary index and compare it with the one on disk."""
+JSON_COLUMNS = {"stats", "tier_reasons", "query_ids"}  # compared by content: key order may differ
+
+
+def _value(col: str, v: Any) -> Any:
+    if col in JSON_COLUMNS and isinstance(v, str):
+        try:
+            return json.dumps(json.loads(v), sort_keys=True)
+        except ValueError:
+            return v
+    return v
+
+
+def _snapshot(db: sqlite3.Connection) -> dict[str, dict[Any, tuple]]:
+    out = {}
+    for table, (key, cols) in COMPARED.items():
+        names = [c.strip() for c in cols.split(",")]
+        out[table] = {r[0]: tuple(_value(n, v) for n, v in zip(names, r[1:]))
+                      for r in db.execute(f"SELECT {key}, {cols} FROM {table}")}
+    return out
+
+
+def compare_index(data: bytes, sqlite_path: Path, *, drift_level: str = "FAIL") -> list[tuple[str, str]]:
+    """Step 4: replay `data` (the same ledger bytes whose chain was checked) into a temporary
+    index and compare it with the one on disk, row by row."""
     if not sqlite_path.exists():
         return [("WARN", f"no index at {sqlite_path}; run --rebuild-index to build it")]
     with tempfile.TemporaryDirectory(prefix="lh-verify-") as tmp:
-        fresh = Store(jsonl_path, Path(tmp) / "index.sqlite")
+        snapshot = Path(tmp) / "ledger.jsonl"
+        snapshot.write_bytes(data)
+        fresh = Store(snapshot, Path(tmp) / "index.sqlite")
         try:
             fresh.rebuild_index()
             want = _snapshot(fresh.db)
@@ -116,21 +152,21 @@ def compare_index(jsonl_path: Path, sqlite_path: Path) -> list[tuple[str, str]]:
             return [("FAIL", f"the ledger doesn't replay: {exc}")]
         finally:
             fresh.close()
-    con = sqlite3.connect(f"file:{sqlite_path}?mode=ro", uri=True)
     try:
-        have = _snapshot(con)
-    finally:
-        con.close()
+        con = sqlite3.connect(f"file:{sqlite_path}?mode=ro", uri=True)
+        try:
+            have = _snapshot(con)
+        finally:
+            con.close()
+    except sqlite3.Error as exc:
+        return [("FAIL", f"the index at {sqlite_path} can't be read ({exc}); run --rebuild-index")]
     problems = []
-    diff = sorted(k for k in set(want["leads"]) | set(have["leads"])
-                  if want["leads"].get(k) != have["leads"].get(k))
-    if diff:
-        problems.append(("FAIL", f"index differs from the ledger on {len(diff)} lead(s) (e.g. {diff[0]}); "
-                                 f"run --rebuild-index"))
-    for key in ("raw_records", "runs"):
-        if want[key] != have[key]:
-            problems.append(("FAIL", f"index has {have[key]} {key}, the ledger replays to {want[key]}; "
-                                     f"run --rebuild-index"))
+    for table, (key, _) in COMPARED.items():
+        w, h = want[table], have[table]
+        diff = sorted((k for k in set(w) | set(h) if w.get(k) != h.get(k)), key=str)
+        if diff:
+            problems.append((drift_level, f"index differs from the ledger on {len(diff)} {table} row(s) "
+                                          f"({key} e.g. {diff[0]}); run --rebuild-index"))
     return problems
 
 
@@ -152,12 +188,16 @@ def verify_ledger(jsonl_path: str | Path, sqlite_path: str | Path) -> dict[str, 
     if not jsonl_path.exists():
         return {"status": "FAIL", "events": 0, "chained": 0, "legacy": 0, "chain_starts_at_line": None,
                 "problems": [("FAIL", f"no ledger at {jsonl_path}")]}
-    report = check_chain(jsonl_path.read_bytes())
-    if run_in_progress(jsonl_path):
-        report["problems"].append(("WARN", "a run is writing to this ledger now; the index check may see it mid-run"))
-    unreadable = any(level == "FAIL" and ("JSON" in msg or "torn" in msg) for level, msg in report["problems"])
+    data = jsonl_path.read_bytes()  # one snapshot: the chain and the replay see the same bytes
+    report = check_chain(data)
+    busy = run_in_progress(jsonl_path)
+    if busy:
+        report["problems"].append(("WARN", "a run is writing to this ledger now; any index difference is "
+                                           "reported as a WARN (the index may be one event behind)"))
+    unreadable = any(level == "FAIL" and ("JSON" in msg or "torn" in msg or "not a ledger event" in msg)
+                     for level, msg in report["problems"])
     if not unreadable:  # an unreadable ledger can't be replayed; the line problems are the finding
-        report["problems"] += compare_index(jsonl_path, sqlite_path)
+        report["problems"] += compare_index(data, sqlite_path, drift_level="WARN" if busy else "FAIL")
     worst = max((LEVELS.index(level) for level, _ in report["problems"]), default=0)
     report["status"] = LEVELS[worst]
     return report

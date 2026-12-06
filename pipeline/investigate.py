@@ -232,11 +232,11 @@ class Investigation:
     def run(self) -> InvestigationStats:
         r, rid = self.runner, self.runner.run_id
         st = InvestigationStats(self.inv_id, rid)
-        self.store.append("run_started", {"mode": "investigate", "started_at": r.now_iso,
-                                           "config_hash": self.cfg.get("_config_hash")}, rid)
-        self.store.append("investigation_started", {"inv_id": self.inv_id, "topic": self.topic["topic"],
-                                                    "topic_def": self.topic}, rid)
         with record_failure(self.store, rid):
+            self.store.append("run_started", {"mode": "investigate", "started_at": r.now_iso,
+                                               "config_hash": self.cfg.get("_config_hash")}, rid)
+            self.store.append("investigation_started", {"inv_id": self.inv_id, "topic": self.topic["topic"],
+                                                        "topic_def": self.topic}, rid)
             return self._run(st)
 
     def _run(self, st: InvestigationStats) -> InvestigationStats:

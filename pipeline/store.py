@@ -151,11 +151,31 @@ class Store:
         else:
             self.jsonl_path.parent.mkdir(parents=True, exist_ok=True)
             self.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
-            self.db = sqlite3.connect(self.sqlite_path)
-            self.db.execute("PRAGMA journal_mode=WAL")
-            self.db.execute("PRAGMA synchronous=NORMAL")
+            self.db = self._connect()
         self.db.row_factory = sqlite3.Row
         self.schema_version_on_file = self._init_schema(self.db)
+
+    def _connect(self) -> sqlite3.Connection:
+        """Open the index file (WAL) and remember which file it is, so a connection made before
+        another process swapped in a rebuilt index is noticed and reopened (see acquire)."""
+        db = sqlite3.connect(self.sqlite_path)
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=NORMAL")
+        db.row_factory = sqlite3.Row
+        self._db_ino = os.stat(self.sqlite_path).st_ino
+        return db
+
+    def _reconnect_if_swapped(self) -> None:
+        if self.dry_run:
+            return
+        try:
+            swapped = os.stat(self.sqlite_path).st_ino != self._db_ino
+        except FileNotFoundError:
+            swapped = True
+        if swapped:
+            self.db.close()
+            self.db = self._connect()
+            self.schema_version_on_file = self._init_schema(self.db)
 
     @staticmethod
     def _init_schema(db: sqlite3.Connection) -> str:
@@ -187,6 +207,30 @@ class Store:
                 raise LedgerLocked(f"another lead_hunter run is writing to {self.jsonl_path} "
                                    f"(lock {self.lock_path}); wait for it to finish") from None
         self._lock_fh = fh
+        # a rebuild may have swapped the index file since this Store opened it: writing through
+        # the old connection would land in the detached file and be lost
+        self._reconnect_if_swapped()
+
+    def ledger_run_ids(self) -> set[str]:
+        """Run IDs started in the ledger itself (the source of truth). The index can lag it:
+        an event is on disk before it's applied, and an apply can fail."""
+        if self.dry_run:
+            out = {e["run_id"] for e in self.dry_events if e.get("event_type") == "run_started"}
+            src = self.jsonl_path if self.jsonl_path.exists() else None
+        else:
+            out, src = set(), self.jsonl_path if self.jsonl_path.exists() else None
+        if src is not None:
+            with src.open("rb") as fh:
+                for raw in fh:
+                    if b'"run_started"' not in raw:
+                        continue
+                    try:
+                        ev = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if isinstance(ev, dict) and ev.get("event_type") == "run_started":
+                        out.add(str(ev.get("run_id")))
+        return out
 
     def close(self) -> None:
         self.db.close()
@@ -221,7 +265,9 @@ class Store:
         if self.dry_run:
             self.dry_events.append(event)
         else:
-            with self.jsonl_path.open("a", encoding="utf-8") as fh:
+            # newline="": write "\n" as is on every platform (Windows would add "\r", which
+            # the chain would then hash into the next line's prev_hash but not this line's hash)
+            with self.jsonl_path.open("a", encoding="utf-8", newline="") as fh:
                 fh.write(line + "\n")
                 fh.flush()
                 os.fsync(fh.fileno())
@@ -257,12 +303,12 @@ class Store:
         elif t == "run_finished":
             self.db.execute(
                 "UPDATE runs SET finished_at=?, stats=? WHERE run_id=?",
-                (p.get("finished_at"), json.dumps(p.get("stats", {})), event["run_id"]),
+                (p.get("finished_at"), json.dumps(p.get("stats", {}), sort_keys=True), event["run_id"]),
             )
         elif t == "run_failed":
             self.db.execute(
                 "UPDATE runs SET finished_at=?, stats=? WHERE run_id=?",
-                (p.get("failed_at"), json.dumps({"failed": p.get("error", "")}), event["run_id"]),
+                (p.get("failed_at"), json.dumps({"failed": p.get("error", "")}, sort_keys=True), event["run_id"]),
             )
         elif t == "raw_hit":
             r = p["record"]
@@ -621,12 +667,14 @@ class Store:
         else:
             fresh.close()
             old.close()
-            os.replace(tmp, self.sqlite_path)
+            try:
+                os.replace(tmp, self.sqlite_path)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                self.db = self._connect()  # the old index is still in place: keep using it
+                raise
             for f in (Path(f"{self.sqlite_path}-wal"), Path(f"{self.sqlite_path}-shm")):
                 f.unlink(missing_ok=True)  # the old index's WAL must never be applied to the new file
-            self.db = sqlite3.connect(self.sqlite_path)
-            self.db.execute("PRAGMA journal_mode=WAL")
-            self.db.execute("PRAGMA synchronous=NORMAL")
-            self.db.row_factory = sqlite3.Row
+            self.db = self._connect()
         self.schema_version_on_file = SCHEMA_VERSION
         return n

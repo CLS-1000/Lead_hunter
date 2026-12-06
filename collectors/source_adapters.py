@@ -103,10 +103,14 @@ class RssAdapter:
     def __init__(self, url: str, fetch_bytes: Callable[[str], bytes] | None = None, timeout_s: float = 20.0,
                  max_bytes: int = 10_000_000, **_: Any):
         self.url = url
+        self.max_bytes = max_bytes
         self.fetch_bytes = fetch_bytes or (lambda u: _default_fetch(u, timeout_s, max_bytes))
 
     def fetch(self, query: Query, *, fetched_at: str) -> list[RawRecord]:
-        root = ET.fromstring(self.fetch_bytes(self.url))
+        body = self.fetch_bytes(self.url)
+        if len(body) > self.max_bytes:  # an injected fetch_bytes (cache, auth) gets the same cap
+            raise FeedTooLarge(f"feed {self.url} is larger than {self.max_bytes} bytes (rss max_bytes)")
+        root = ET.fromstring(body)
         out = []
         for item in _feed_items(root):
             payload = {**item, "feed_url": self.url}

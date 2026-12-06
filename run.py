@@ -87,6 +87,12 @@ def main(argv: list[str] | None = None) -> int:
 def _main(args: argparse.Namespace, cfg: dict) -> int:
     if args.check_search:
         return check_search(cfg, args.check_search)
+    if args.verify_ledger:  # read-only: needs no search cache, no "now"
+        st = cfg.get("storage", {})
+        jsonl = resolve_path(cfg, st.get("jsonl_path", "data/ledger.jsonl"))
+        report = verify_ledger(jsonl, resolve_path(cfg, st.get("sqlite_path", "data/index.sqlite")))
+        print(format_report(report, jsonl))
+        return {"OK": 0, "WARN": 2}.get(report["status"], 1)
     cache_cfg = cfg.get("search", {}).get("cache") or {}
     if not args.now and cache_cfg.get("mode") == "replay-only":
         # The query text carries dates (after:YYYY-MM-DD) and recency uses "now": a replay at
@@ -103,11 +109,6 @@ def _main(args: argparse.Namespace, cfg: dict) -> int:
     if cache_cfg:
         cache_cfg["run_now"] = now.replace(microsecond=0).isoformat()
     st = cfg.get("storage", {})
-    if args.verify_ledger:
-        jsonl = resolve_path(cfg, st.get("jsonl_path", "data/ledger.jsonl"))
-        report = verify_ledger(jsonl, resolve_path(cfg, st.get("sqlite_path", "data/index.sqlite")))
-        print(format_report(report, jsonl))
-        return {"OK": 0, "WARN": 2}.get(report["status"], 1)
     store = Store(resolve_path(cfg, st.get("jsonl_path", "data/ledger.jsonl")),
                   resolve_path(cfg, st.get("sqlite_path", "data/index.sqlite")), dry_run=args.dry_run)
 

@@ -259,3 +259,166 @@ def test_tilde_expands_only_at_the_start(cfg, store, client, tmp_path, monkeypat
     titles = {r[0] for r in store.db.execute("SELECT title FROM leads WHERE domain='local-file'")}
     assert stats.query_errors == 0
     assert any("home note" in t for t in titles) and any("archived note" in t for t in titles)
+
+
+# ------------------------------------------------- PR #3 review follow-ups
+
+def test_keyed_detection_ignores_header_name_case(monkeypatch):
+    """A credential in a static `headers` entry spelled in another case still blocks redirects."""
+    import httpx
+    from collectors.search_client import HttpJsonBackend, PermanentSearchError
+
+    hosts = []
+
+    def handler(request):
+        hosts.append(request.url.host)
+        if request.url.host == "api.example":
+            return httpx.Response(302, headers={"location": "https://elsewhere.example/x"})
+        return httpx.Response(200, json={"results": []})
+
+    backend = HttpJsonBackend({"endpoint": "https://api.example/s", "results_path": "results",
+                               "api_key_header": "X-Subscription-Token",
+                               "headers": {"x-subscription-token": "static-secret"}},
+                              client=httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True))
+    with pytest.raises(PermanentSearchError):
+        backend.search(Query(query_id="q", topic_id="t", angle="entity", text="x"))
+    assert hosts == ["api.example"]
+
+
+def test_store_opened_before_a_rebuild_writes_into_the_new_index(cfg, store, client):
+    Runner(cfg, store, client, now=NOW).run("watchlist")
+    store.close()
+    early = Store(*paths(cfg))                    # opened before the swap, holds no lock yet
+    rebuilder = Store(*paths(cfg))
+    rebuilder.acquire()
+    rebuilder.rebuild_index()                     # swaps a new index file in
+    rebuilder.close()
+    Runner(cfg, early, client, now=NOW).run("report-only")   # takes the lock -> reconnects
+    early.close()
+    assert verify_ledger(*paths(cfg))["status"] == "OK"     # nothing landed in the detached file
+
+
+def test_injected_feed_bytes_get_the_same_cap():
+    q = Query(query_id="f", topic_id="t", angle="source_rss", text="")
+    big = b"<rss><channel>" + b"<item><title>x</title></item>" * 500 + b"</channel></rss>"
+    with pytest.raises(FeedTooLarge):
+        RssAdapter("cache://feed", fetch_bytes=lambda u: big, max_bytes=1000).fetch(q, fetched_at="t")
+
+
+def _ledger_with(cfg, store, client, edit):
+    run_and_close(cfg, store, client)
+    lines = raw_lines(cfg)
+    edit(lines)
+    open(paths(cfg)[0], "wb").write(b"\n".join(lines) + b"\n")
+    return verify_ledger(*paths(cfg))
+
+
+def test_blank_line_inside_the_chain_fails(cfg, store, client):
+    rep = _ledger_with(cfg, store, client, lambda L: L.insert(4, b"   "))
+    assert rep["status"] == "FAIL" and any("blank line" in m for _, m in rep["problems"])
+
+
+@pytest.mark.parametrize("bad", [b"null", b"[1, 2]", b'{"event_id": [1], "prev_hash": "x"}'])
+def test_non_event_lines_are_reported_not_crashed_on(cfg, store, client, bad):
+    rep = _ledger_with(cfg, store, client, lambda L: L.append(bad))
+    assert rep["status"] == "FAIL" and any("not a ledger event" in m for _, m in rep["problems"])
+
+
+def test_chained_id_repeating_an_older_id_fails(cfg, store, client):
+    run_and_close(cfg, store, client)
+    jsonl = paths(cfg)[0]
+    legacy = [json.loads(x) for x in raw_lines(cfg)]
+    for ev in legacy:
+        ev.pop("prev_hash")
+        ev["event_id"] = "old:" + ev["event_id"]
+    legacy[0]["event_id"] = "reused:000001"
+    open(jsonl, "w").write("".join(json.dumps(e, sort_keys=True, ensure_ascii=False) + "\n" for e in legacy))
+    with Store(*paths(cfg)) as s:
+        s.rebuild_index()
+        s.append("run_started", {"mode": "x", "started_at": "t", "config_hash": "h"}, "reused")
+    rep = verify_ledger(*paths(cfg))
+    assert rep["status"] == "FAIL" and any("repeat an older event's ID" in m for _, m in rep["problems"])
+
+
+@pytest.mark.parametrize("sql", ["UPDATE raw_records SET source_url = 'https://moved.example/' WHERE rowid = 1",
+                                 "UPDATE runs SET stats = '{}'"])
+def test_verify_compares_rows_not_just_counts(cfg, store, client, sql):
+    run_and_close(cfg, store, client)
+    con = sqlite3.connect(paths(cfg)[1])
+    con.execute(sql)
+    con.commit()
+    con.close()
+    assert verify_ledger(*paths(cfg))["status"] == "FAIL"
+
+
+def test_unreadable_index_is_a_fail_report(cfg, store, client):
+    run_and_close(cfg, store, client)
+    for f in (paths(cfg)[1], paths(cfg)[1] + "-wal", paths(cfg)[1] + "-shm"):
+        if f.endswith("sqlite"):
+            open(f, "wb").write(b"this is not a database" * 100)
+        else:
+            import os
+            if os.path.exists(f):
+                os.remove(f)
+    rep = verify_ledger(*paths(cfg))
+    assert rep["status"] == "FAIL" and any("can't be read" in m for _, m in rep["problems"])
+
+
+def test_index_drift_while_a_run_writes_is_only_a_warning(cfg, store, client):
+    Runner(cfg, store, client, now=NOW).run("watchlist")       # store keeps the lock: a run is "in progress"
+    store.db.execute("UPDATE leads SET score = score + 1 WHERE rowid = 1")
+    store.db.commit()
+    rep = verify_ledger(*paths(cfg))
+    assert rep["status"] == "WARN" and any("writing to this ledger" in m for _, m in rep["problems"])
+
+
+def test_run_id_reservation_reads_the_ledger_when_the_index_lags(cfg, store, client):
+    first = Runner(cfg, store, client, now=NOW)
+    first.run("report-only")
+    store.db.execute("DELETE FROM runs")                     # the index lost the run; the ledger has it
+    store.db.commit()
+    assert Runner(cfg, store, client, now=NOW).run_id == first.run_id + "-r2"
+
+
+def test_failure_applying_run_started_is_recorded(cfg, store, client, monkeypatch):
+    real = store._apply
+
+    def apply(event):
+        if event["event_type"] == "run_started":
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(event)
+
+    monkeypatch.setattr(store, "_apply", apply)
+    with pytest.raises(sqlite3.OperationalError):
+        Runner(cfg, store, client, now=NOW).run("watchlist")
+    assert [e["event_type"] for e in store.iter_ledger()][-2:] == ["run_started", "run_failed"]
+
+
+def test_failed_swap_keeps_the_old_index_usable(cfg, store, client, monkeypatch):
+    import pipeline.store as store_mod
+    Runner(cfg, store, client, now=NOW).run("watchlist")
+    before = store.counts()
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(store_mod.os, "replace", boom)
+    with pytest.raises(OSError, match="disk full"):
+        store.rebuild_index()
+    monkeypatch.undo()
+    assert store.counts() == before
+    assert not list(store.sqlite_path.parent.glob("*.rebuild-*"))
+
+
+def test_verify_runs_before_replay_time_resolution(cfg, store, client, tmp_path, capsys):
+    """--verify-ledger needs no search cache and no "now": an ambiguous replay cache can't block it."""
+    import yaml
+    import run
+    run_and_close(cfg, store, client)
+    conf = tmp_path / "config" / "queries.yaml"
+    conf.parent.mkdir()
+    conf.write_text(yaml.safe_dump({k: v for k, v in cfg.items() if not k.startswith("_")}))
+    (tmp_path / "emptycache").mkdir()
+    code = run.main(["--config", str(conf), "--verify-ledger", "--search-cache", str(tmp_path / "emptycache"),
+                     "--search-cache-mode", "replay-only"])
+    assert code == 0 and "OK:" in capsys.readouterr().out

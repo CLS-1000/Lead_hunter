@@ -55,9 +55,9 @@ class Runner:
 
     def run(self, mode: str, top_pivots: int = 5, *, rescore_all: bool = False) -> RunStats:
         stats = RunStats()
-        self.store.append("run_started", {"mode": mode, "started_at": self.now_iso,
-                                           "config_hash": self.cfg.get("_config_hash")}, self.run_id)
         with record_failure(self.store, self.run_id):
+            self.store.append("run_started", {"mode": mode, "started_at": self.now_iso,
+                                               "config_hash": self.cfg.get("_config_hash")}, self.run_id)
             return self._run(mode, top_pivots, stats, rescore_all)
 
     def _run(self, mode: str, top_pivots: int, stats: RunStats, rescore_all: bool) -> RunStats:
@@ -235,6 +235,7 @@ def unique_run_id(store: Store, base: str) -> str:
     write the same event IDs into the ledger. A first run keeps the plain base ID."""
     taken = {r[0] for r in store.db.execute(
         "SELECT run_id FROM runs WHERE run_id = ? OR run_id LIKE ?", (base, base + "-r%"))}
+    taken |= {r for r in store.ledger_run_ids() if r == base or r.startswith(base + "-r")}  # the ledger rules
     if base not in taken:
         return base
     n = 2

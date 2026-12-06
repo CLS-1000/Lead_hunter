@@ -165,7 +165,9 @@ class HttpJsonBackend:
         # A request carrying an API key never follows a redirect: httpx strips only the
         # Authorization header on a cross-site redirect, so a custom key header
         # (Brave's X-Subscription-Token) would go to whatever host the redirect names.
-        keyed = c.get("api_key_header", "Authorization") in headers
+        # header names are case-insensitive: a static `headers` entry spelled differently counts too
+        key_header = c.get("api_key_header", "Authorization").casefold()
+        keyed = any(name.casefold() == key_header for name in headers)
         try:
             resp = self.client.get(request["endpoint"], params=request["params"], headers=headers,
                                    follow_redirects=not keyed)
