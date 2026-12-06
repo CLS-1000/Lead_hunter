@@ -19,5 +19,5 @@ jobs:
           python-version: "3.12"
       - name: Install (locked)
         run: uv sync --locked
-      - name: Tests (offline: fixture backend, no search keys)
+      - name: "Tests (offline: fixture backend, no search keys)"
         run: uv run pytest
