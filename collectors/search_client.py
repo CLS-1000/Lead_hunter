@@ -165,7 +165,9 @@ class HttpJsonBackend:
         # A request carrying an API key never follows a redirect: httpx strips only the
         # Authorization header on a cross-site redirect, so a custom key header
         # (Brave's X-Subscription-Token) would go to whatever host the redirect names.
-        keyed = c.get("api_key_header", "Authorization") in headers
+        # header names are case-insensitive: a static `headers` entry spelled differently counts too
+        key_header = c.get("api_key_header", "Authorization").casefold()
+        keyed = any(name.casefold() == key_header for name in headers)
         try:
             resp = self.client.get(request["endpoint"], params=request["params"], headers=headers,
                                    follow_redirects=not keyed)
@@ -377,7 +379,11 @@ class SearchClient:
         ({"source": "live"} or {"source": "cache", ...}), recorded on every raw hit."""
         if self.cache is None:
             raw_results = self._with_retries(lambda: self.backend.search(query))
-            return normalize_results(raw_results, self.max_results, {"source": "live"}, self.stats["dropped"])
+            # when the response really arrived (wall clock): the record's own fetched_at is the
+            # run's "now", which --now may pin for reproducible scoring
+            fetched_at = datetime.now(UTC).replace(microsecond=0).isoformat()
+            return normalize_results(raw_results, self.max_results, {"source": "live", "fetched_at": fetched_at},
+                                     self.stats["dropped"])
 
         b = self.backend
         request = b.request_for(query)

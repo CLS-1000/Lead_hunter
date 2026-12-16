@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from contextlib import contextmanager
 from pathlib import Path
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -46,15 +47,22 @@ class Runner:
         self.now = (now or datetime.now(UTC)).replace(microsecond=0)
         self.now_iso = self.now.isoformat()
         base = "run_" + self.now.strftime("%Y%m%dT%H%M%SZ") + "_" + short_id(self.now_iso, cfg.get("_config_hash", ""), n=6)
+        store.acquire()  # hold the ledger lock before reserving the ID: no other process can take it
         self.run_id = unique_run_id(store, base)
         self.search_adapter = SearchAdapter(client)
 
     # ------------------------------------------------------------------ modes
 
-    def run(self, mode: str, top_pivots: int = 5) -> RunStats:
+    def run(self, mode: str, top_pivots: int = 5, *, rescore_all: bool = False) -> RunStats:
         stats = RunStats()
-        self.store.append("run_started", {"mode": mode, "started_at": self.now_iso,
-                                           "config_hash": self.cfg.get("_config_hash")}, self.run_id)
+        with record_failure(self.store, self.run_id):
+            self.store.append("run_started", {"mode": mode, "started_at": self.now_iso,
+                                               "config_hash": self.cfg.get("_config_hash")}, self.run_id)
+            return self._run(mode, top_pivots, stats, rescore_all)
+
+    def _run(self, mode: str, top_pivots: int, stats: RunStats, rescore_all: bool) -> RunStats:
+        if rescore_all and mode != "report-only":
+            raise ValueError("rescore_all is for report-only runs")
         if mode == "watchlist":
             self._collect(build_watchlist_queries(self.cfg, self.now), stats)
             self._collect_sources(stats)
@@ -68,6 +76,8 @@ class Runner:
             self._collect(queries, stats)
         elif mode != "report-only":
             raise ValueError(f"unknown mode {mode!r}")
+        if rescore_all:
+            stats.rescored += self.rescore_all()
         # the content decisions behind a brief are made here and stored, never by the report
         curate_all(self.store, {w["id"]: w.get("topic") or w["id"] for w in self.cfg.get("watchlist", [])},
                    self.run_id)
@@ -100,7 +110,7 @@ class Runner:
             kwargs = {k: v for k, v in src.items() if k not in {"adapter", "query_id", "topic_id", "enabled"}}
             for key in ("path", "data_dir"):
                 if key in kwargs:
-                    kwargs[key] = resolve_path(self.cfg, str(kwargs[key]).replace("~", str(Path.home()), 1))
+                    kwargs[key] = resolve_path(self.cfg, str(Path(str(kwargs[key])).expanduser()))
             if src["adapter"] == "threat_signal":
                 kwargs["watchlist"] = self.cfg.get("watchlist", [])
             adapter = build_adapter(src["adapter"], **kwargs)
@@ -130,6 +140,23 @@ class Runner:
         for lid in dict.fromkeys(touched + self.store.leads_sharing_identifiers(touched)):
             if self.rescore(lid):
                 stats.rescored += 1
+
+    def rescore_all(self) -> int:
+        """Rescore every lead at this run's "now" (report-only --rescore). Recency changes with
+        time, and a lead is otherwise rescored only when a run touches it. Investigation topics
+        come from the index, so their leads are judged against their own topic, never the empty
+        topic an unknown ID would give. Only changed scores are written (lead_scored)."""
+        topics = {r[0]: json.loads(r[1]) for r in self.store.db.execute(
+            "SELECT inv_id, topic_def FROM investigations")}
+        cfg = self.cfg
+        known = {t["id"] for t in cfg.get("watchlist", [])}
+        self.cfg = {**cfg, "watchlist": [*cfg.get("watchlist", []),
+                                         *(t for tid, t in sorted(topics.items()) if tid not in known)]}
+        try:
+            ids = [r[0] for r in self.store.db.execute("SELECT lead_id FROM leads ORDER BY rowid")]
+            return sum(self.rescore(lid) for lid in ids)
+        finally:
+            self.cfg = cfg
 
     def rescore(self, lead_id: str) -> bool:
         row = self.store.get_lead(lead_id)
@@ -184,6 +211,22 @@ class Runner:
         return v in {x.casefold() for x in (*topic.get("entities", []), *topic.get("identifiers", []))}
 
 
+@contextmanager
+def record_failure(store: Store, run_id: str):
+    """A run that raises leaves a run_failed event (with the error) before the error goes on,
+    so the ledger never holds a run that started and silently never ended."""
+    try:
+        yield
+    except BaseException as exc:
+        msg = "interrupted" if isinstance(exc, KeyboardInterrupt) else f"{type(exc).__name__}: {exc}"
+        try:
+            store.append("run_failed", {"failed_at": datetime.now(UTC).replace(microsecond=0).isoformat(),
+                                        "error": msg[:500]}, run_id)
+        except Exception:  # the ledger itself may be what failed; the original error matters more
+            log.warning("could not record run_failed for %s", run_id)
+        raise
+
+
 def unique_run_id(store: Store, base: str) -> str:
     """`base` unless a run with that ID is already on file; then `base-r2`, `base-r3`, ...
 
@@ -192,6 +235,7 @@ def unique_run_id(store: Store, base: str) -> str:
     write the same event IDs into the ledger. A first run keeps the plain base ID."""
     taken = {r[0] for r in store.db.execute(
         "SELECT run_id FROM runs WHERE run_id = ? OR run_id LIKE ?", (base, base + "-r%"))}
+    taken |= {r for r in store.ledger_run_ids() if r == base or r.startswith(base + "-r")}  # the ledger rules
     if base not in taken:
         return base
     n = 2

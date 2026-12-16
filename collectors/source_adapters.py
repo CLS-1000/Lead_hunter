@@ -100,12 +100,17 @@ class RssAdapter:
     `fetch_bytes` is injectable so tests (or a caching layer) can supply content.
     """
 
-    def __init__(self, url: str, fetch_bytes: Callable[[str], bytes] | None = None, timeout_s: float = 20.0, **_: Any):
+    def __init__(self, url: str, fetch_bytes: Callable[[str], bytes] | None = None, timeout_s: float = 20.0,
+                 max_bytes: int = 10_000_000, **_: Any):
         self.url = url
-        self.fetch_bytes = fetch_bytes or (lambda u: _default_fetch(u, timeout_s))
+        self.max_bytes = max_bytes
+        self.fetch_bytes = fetch_bytes or (lambda u: _default_fetch(u, timeout_s, max_bytes))
 
     def fetch(self, query: Query, *, fetched_at: str) -> list[RawRecord]:
-        root = ET.fromstring(self.fetch_bytes(self.url))
+        body = self.fetch_bytes(self.url)
+        if len(body) > self.max_bytes:  # an injected fetch_bytes (cache, auth) gets the same cap
+            raise FeedTooLarge(f"feed {self.url} is larger than {self.max_bytes} bytes (rss max_bytes)")
+        root = ET.fromstring(body)
         out = []
         for item in _feed_items(root):
             payload = {**item, "feed_url": self.url}
@@ -267,12 +272,25 @@ def _strip_html(s: str) -> str:
     return html.unescape(_TAG.sub(" ", _SCRIPT.sub(" ", s)))
 
 
-def _default_fetch(url: str, timeout_s: float) -> bytes:
+class FeedTooLarge(ValueError):
+    """A feed bigger than the adapter's max_bytes (default 10 MB); it isn't read past the limit."""
+
+
+def _default_fetch(url: str, timeout_s: float, max_bytes: int = 10_000_000) -> bytes:
     if url.startswith(("http://", "https://")):
-        r = httpx.get(url, timeout=timeout_s, follow_redirects=True, headers={"User-Agent": "lead_hunter/0.1"})
-        r.raise_for_status()
-        return r.content
-    return Path(url).read_bytes()
+        with httpx.stream("GET", url, timeout=timeout_s, follow_redirects=True,
+                          headers={"User-Agent": "lead_hunter/0.1"}) as r:
+            r.raise_for_status()
+            buf = bytearray()
+            for chunk in r.iter_bytes():
+                buf += chunk
+                if len(buf) > max_bytes:
+                    raise FeedTooLarge(f"feed {url} is larger than {max_bytes} bytes (rss max_bytes)")
+            return bytes(buf)
+    p = Path(url)
+    if p.stat().st_size > max_bytes:
+        raise FeedTooLarge(f"feed {url} is larger than {max_bytes} bytes (rss max_bytes)")
+    return p.read_bytes()
 
 
 def _feed_items(root: ET.Element) -> list[dict[str, Any]]:

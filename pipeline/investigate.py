@@ -33,7 +33,7 @@ from pipeline.extract import DEFAULT_ID_PATTERNS, find_identifiers
 from pipeline.federal_bills import parse_federal
 from pipeline.federal_bills import search_text as federal_search_text
 from pipeline.models import TIER_1, TIER_2, Query
-from pipeline.runner import Runner, RunStats
+from pipeline.runner import Runner, RunStats, record_failure
 from pipeline.store import Store
 from pipeline.us_states import STATES, find_state, state_query_term
 
@@ -232,10 +232,15 @@ class Investigation:
     def run(self) -> InvestigationStats:
         r, rid = self.runner, self.runner.run_id
         st = InvestigationStats(self.inv_id, rid)
-        self.store.append("run_started", {"mode": "investigate", "started_at": r.now_iso,
-                                           "config_hash": self.cfg.get("_config_hash")}, rid)
-        self.store.append("investigation_started", {"inv_id": self.inv_id, "topic": self.topic["topic"],
-                                                    "topic_def": self.topic}, rid)
+        with record_failure(self.store, rid):
+            self.store.append("run_started", {"mode": "investigate", "started_at": r.now_iso,
+                                               "config_hash": self.cfg.get("_config_hash")}, rid)
+            self.store.append("investigation_started", {"inv_id": self.inv_id, "topic": self.topic["topic"],
+                                                        "topic_def": self.topic}, rid)
+            return self._run(st)
+
+    def _run(self, st: InvestigationStats) -> InvestigationStats:
+        r, rid = self.runner, self.runner.run_id
 
         # Round 1: leads
         st.rounds["leads"] = RunStats()
