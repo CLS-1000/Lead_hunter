@@ -76,6 +76,7 @@ Out of the box it runs offline against `config/fixtures/sample_results.json`. Th
 
 ## How the guarantees work
 
+- **Run IDs:** a run's ID comes from its "now" and the config hash. A second run at the same "now" (two `--now` runs, or a replay-only run, which defaults to the recorded time) gets `-r2`, then `-r3`, so run IDs and event IDs never repeat in the ledger.
 - **Append-only:** each change is first written to `data/ledger.jsonl` (with `fsync`) and only then applied to SQLite. If the SQLite step fails, the event is already on disk, and `--rebuild-index` replays the ledger into a fresh index. A torn final line makes the rebuild stop with an error instead of being skipped.
 - **Evidence fingerprint:** `raw_hash` covers only the evidence fields (`pipeline/canonical.evidence_key`), never how a result was found, how it ranked, or its triage state. Search hits hash the normalized URL, title and date; feeds add the item text; local files hash the whole file; console records hash the console's own observation ID and content hash. The full payload is still stored. If evidence already on file turns up under a new path (a moved file), it stays with its original lead. Records carry `hash_version` (now 2).
 - **Dedup:** each lead is identified by `canonical_hash`, the hash of the normalized URL. Normalization treats http and https as the same and drops `www.`, tracking params, fragments and default ports. Re-running a watchlist bumps `hit_count` and `last_seen_at` and keeps the earliest `first_seen_at`. It never adds a second row for the same lead. `raw_hash` covers only the payload, so the same result found by five queries counts as one distinct payload with five hits.
@@ -202,6 +203,7 @@ Every run writes `reports/<Brief ID>.html` and `.md` in the Notitia Civica World
 - **One lead per bill:** `OR HB 2052` and `HB 2052` fold into `OR HB 2052 (2023)` when that's the only session of the bill seen on any lead of the topic, discarded ones included, carrying every source of each form. If another session shows up anywhere (even only on a discarded page, like a 2025 OLIS introduction), every form stays its own lead. The clue dedupe uses the same rule.
 - **Cut-off names:** a state name plus one generic or office word (`Oregon Secretary`, `Oregon Department`) is a name cut mid-phrase, never a lead.
 - **Lead prompts:** no date scope unless the topic names a time window, and no lead whose name is only generic words (`Business Services`, `Regular Session`) or only the topic's own words (`Data Broker` for an Oregon data broker topic). A bill with no known state is labelled `(state unknown)`, and its prompt says to settle the state first.
+- **Nothing left out:** every scored lead is in the brief, however long that makes it, and the counts match the index.
 - **Text:** every line is a stored fact or a rule outcome, and the HTML and Markdown versions carry identical text (a test checks this). Print the HTML from the browser to get a PDF.
 
 ## threat-signal-console and moby-dork
@@ -212,7 +214,7 @@ Every run writes `reports/<Brief ID>.html` and `.md` in the Notitia Civica World
 - **Analyst calls:** a NOISE verdict sends the lead to Tier 3.
 - **Not auto-verified:** a signal the console escalated is not automatically Tier 1 here. It still needs a primary record or corroboration.
 
-**lead_hunter → threat-signal-console.** `--export-stix PATH` writes Tier 1/2 leads that name a CVE as STIX `report` objects. Add the file to the console's `sources.toml`:
+**lead_hunter → threat-signal-console.** `--export-stix PATH` writes Tier 1/2 leads that name a CVE as STIX `report` objects. The bundle is valid STIX 2.1: it carries one fixed `identity` for lead_hunter, which every report names as its author (`created_by_ref`) and lists in `object_refs`; the console skips identity objects. A lead from a local file is exported by its lead ID only, so no `file://` path leaves your machine. The file is written to a temp name and renamed, so the console never reads half a bundle. Add the file to the console's `sources.toml`:
 
 ```toml
 [[source]]

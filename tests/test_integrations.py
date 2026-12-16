@@ -120,16 +120,72 @@ def test_stix_export_shape_ids_and_loop_guard(cfg, store, client, tmp_path):
     out = tmp_path / "x.stix.json"
     stats = export_bundle(store, out)
     bundle = json.loads(out.read_text())
-    assert bundle["type"] == "bundle" and stats["exported"] == len(bundle["objects"]) > 0
+    assert bundle["type"] == "bundle" and stats["exported"] == len(bundle["objects"]) - 1 > 0  # + identity
     assert stats["skipped_loop"] >= 1  # the lead that came from TSC is not sent back
     stix_id = re.compile(r"^report--[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")
-    for o in bundle["objects"]:
+    reports = [o for o in bundle["objects"] if o["type"] == "report"]
+    assert len(reports) == stats["exported"]
+    for o in reports:
         assert stix_id.match(o["id"]) and o["spec_version"] == "2.1" and o["published"].endswith("Z")
         assert "lead_hunter" in o["labels"]
         assert any(r.get("source_name") == "cve" for r in o["external_references"])
         assert "nvd.nist.gov" not in o["external_references"][0]["url"]  # TSC-sourced lead excluded
     export_bundle(store, tmp_path / "y.stix.json")
     assert json.loads((tmp_path / "y.stix.json").read_text()) == bundle  # deterministic
+
+
+def test_stix_export_is_valid_stix_21(cfg, store, client, tmp_path):
+    """STIX 2.1 requires a report to reference at least one object, and modified >= created."""
+    Runner(cfg, store, client, now=NOW).run("watchlist")
+    out = tmp_path / "x.stix.json"
+    export_bundle(store, out)
+    bundle = json.loads(out.read_text())
+    ids = {o["id"] for o in bundle["objects"]}
+    identities = [o for o in bundle["objects"] if o["type"] == "identity"]
+    reports = [o for o in bundle["objects"] if o["type"] == "report"]
+    assert len(identities) == 1 and reports
+    for o in reports:
+        assert o["object_refs"] and set(o["object_refs"]) <= ids
+        assert o["created_by_ref"] == identities[0]["id"]
+        assert o["modified"] >= o["created"]
+    assert not list(tmp_path.glob("*.tmp")) and not list(tmp_path.glob(".*.tmp"))  # temp file renamed away
+    stix2 = pytest.importorskip("stix2")  # full check when the reference library is installed
+    stix2.parse(bundle, allow_custom=False)
+
+
+def test_stix_export_never_carries_local_paths(cfg, store, client, tmp_path):
+    """A local document's lead is exported by lead_id only: no file:// path leaves the machine."""
+    Runner(cfg, store, client, now=NOW).run("watchlist")
+    out = tmp_path / "x.stix.json"
+    export_bundle(store, out)
+    text = out.read_text()
+    assert "file:" not in text and str(tmp_path) not in text
+    local = [o for o in json.loads(text)["objects"] if o["type"] == "report"
+             and o["external_references"][0]["source_name"] == "lead_hunter"]
+    assert local  # the fixture's analyst note is still exported, just without its path
+    assert "url" not in local[0]["external_references"][0]
+    assert local[0]["description"].endswith("local document")
+
+
+def test_untitled_local_lead_is_named_by_lead_id_not_path(cfg, store, client, tmp_path):
+    """A local JSON record with no title must not fall back to its file:// path as the report name."""
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "untitled.json").write_text(json.dumps({"title": "", "text": "Acme Gateway CVE-2099-10001 note"}))
+    cfg["sources"] = [{"adapter": "local_documents", "query_id": "local_docs", "topic_id": "acme_vuln",
+                       "path": str(docs), "enabled": True}]
+    Runner(cfg, store, client, now=NOW).run("watchlist")
+    out = tmp_path / "x.stix.json"
+    export_bundle(store, out)
+    text = out.read_text()
+    assert "file:" not in text and str(docs) not in text
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_empty_export_has_no_identity(store, tmp_path):
+    out = tmp_path / "empty.stix.json"
+    assert export_bundle(store, out)["exported"] == 0
+    assert json.loads(out.read_text())["objects"] == []
 
 
 # ------------------------------------------------------------ World State Brief

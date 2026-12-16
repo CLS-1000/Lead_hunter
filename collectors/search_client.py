@@ -162,10 +162,20 @@ class HttpJsonBackend:
             headers[c.get("api_key_header", "Authorization")] = c.get("api_key_prefix", "") + os.environ[key_env]
         elif key_env and c.get("api_key_required"):
             raise PermanentSearchError(f"{key_env} is not set; {self.name} needs an API key in that variable")
+        # A request carrying an API key never follows a redirect: httpx strips only the
+        # Authorization header on a cross-site redirect, so a custom key header
+        # (Brave's X-Subscription-Token) would go to whatever host the redirect names.
+        keyed = c.get("api_key_header", "Authorization") in headers
         try:
-            resp = self.client.get(request["endpoint"], params=request["params"], headers=headers)
+            resp = self.client.get(request["endpoint"], params=request["params"], headers=headers,
+                                   follow_redirects=not keyed)
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             raise TransientSearchError(str(exc)) from exc
+        if keyed and resp.is_redirect:
+            target = urlsplit(resp.headers.get("location", "")).hostname or "an unknown host"
+            raise PermanentSearchError(
+                f"HTTP {resp.status_code}: redirected to {target}; not followed because the request carries "
+                f"an API key. Check the endpoint in the config.")
         # Rate-limit headers only (never the request headers: they hold the key)
         self.last_rate_limit = {k: resp.headers[k] for k in RATE_LIMIT_HEADERS if k in resp.headers}
         if resp.status_code == 429:

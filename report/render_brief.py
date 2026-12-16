@@ -22,6 +22,8 @@ from pipeline.canonical import short_id
 from pipeline.curate import curate_topic
 from pipeline.models import TIER_1, TIER_2, TIER_3, TIERS
 from pipeline.store import Store
+
+_TIER_WORDS = {TIER_1: "verified", TIER_2: "unverified", TIER_3: "discarded"}
 from pipeline.summary import brief_summary
 from report.display import fix_glyphs, time_limited
 from report.web import build_web, render_svg, trail_lines, web_summary
@@ -44,15 +46,21 @@ class Summarizer(Protocol):
 # ------------------------------------------------------------------ data
 
 
-def collect(store: Store, *, max_per_tier: int = 40, topic_id: str | None = None,
+def collect(store: Store, *, max_per_tier: int | None = None, topic_id: str | None = None,
             topic_names: dict[str, str] | None = None) -> dict[str, Any]:
     """`topic_names` maps watchlist topic IDs to their text (config `watchlist[].topic`);
-    investigations carry their own topic text in the index."""
+    investigations carry their own topic text in the index.
+
+    Every scored lead is collected: the brief explains the content, it doesn't decide what's
+    in it, and length is never a reason to drop a lead. `max_per_tier` is for callers that
+    want a short preview; the leads it leaves out are counted in `omitted`."""
     tiers: dict[str, list[dict[str, Any]]] = {t: [] for t in TIERS}
+    omitted = {t: 0 for t in TIERS}
     for row in store.iter_leads(topic_id=topic_id):
         if row["tier"] is None:
             continue
-        if len(tiers[row["tier"]]) >= max_per_tier:
+        if max_per_tier is not None and len(tiers[row["tier"]]) >= max_per_tier:
+            omitted[row["tier"]] += 1
             continue
         ex = json.loads(row["extracted"])
         tiers[row["tier"]].append({
@@ -119,6 +127,7 @@ def collect(store: Store, *, max_per_tier: int = 40, topic_id: str | None = None
         "topic_names": names,
         "display_map": display_map,
         "curated_leads": curated_leads,
+        "omitted": omitted,
     }
 
 
@@ -202,7 +211,7 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
         bl.append(f"Of the verified leads, {n_primary} rest on a primary record and {len(t1) - n_primary} on "
                   f"corroboration across independent credible outlets.")
     if t2:
-        bl.append(f"The {len(t2)} unverified leads each need a primary record or a second credible source "
+        bl.append(f"The {tot[TIER_2]} unverified leads each need a primary record or a second credible source "
                   f"before they can be relied on.")
     if topics:
         bl.append("Topics with live leads: " + ", ".join(topics) + ".")
@@ -217,6 +226,10 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
             f"not yet followed when picked). It searched {w['clues']} clues from them, gave {w['picked_clues']} of "
             f"those clues two search paths each ({w['paths']} paths), and reached {w['findings']} further findings; "
             f"{w['crossings']} search(es) came back to something already on the web.")
+    left_out = {t: n for t, n in (data.get("omitted") or {}).items() if n}
+    if left_out:
+        bl.append("This is a shortened preview: " + ", ".join(
+            f"{n} {_TIER_WORDS[t]} lead(s)" for t, n in left_out.items()) + " are on file but not shown.")
     bottom = [" ".join(bl)]
     rescore = summary.get("rescore")
     if rescore:
