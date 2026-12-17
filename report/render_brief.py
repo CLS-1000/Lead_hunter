@@ -266,7 +266,7 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
     for ld in t1 + t2:  # layout never cuts text: tier 2 prints in full, only in a more compact style
         meta = ld["source_meta"]
         prov = [f"{ld['url']} ({ld['domain']}), first seen {ld['first_seen_at']}, seen {ld['hit_count']} times"]
-        for ev in ld["evidence"][:4]:
+        for ev in ld["evidence"]:  # every evidence line prints; layout never cuts text
             prov.append(f"raw {ev['raw_hash'][:12]} via {ev['query_id']} ({ev.get('adapter')}) at {ev['fetched_at']}")
         if meta.get("origin") == "threat_signal":
             prov.append(f"threat-signal-console: {meta.get('source_name')} (tier {meta.get('source_tier')}), "

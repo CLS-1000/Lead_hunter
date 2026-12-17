@@ -45,7 +45,7 @@ except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore[assignment]
 
 GENESIS_HASH = "0" * 64
-SCHEMA_VERSION = "1"  # bump with any change to SCHEMA; an older index then needs --rebuild-index
+SCHEMA_VERSION = "2"  # bump with any change to SCHEMA; an older index then needs --rebuild-index
 
 
 class LedgerLocked(RuntimeError):
@@ -95,6 +95,10 @@ CREATE TABLE IF NOT EXISTS lead_terms (
   PRIMARY KEY (lead_id, term_type, term_value)
 );
 CREATE INDEX IF NOT EXISTS ix_terms_value ON lead_terms(term_type, term_value);
+CREATE TABLE IF NOT EXISTS lead_term_sources (
+  lead_id TEXT NOT NULL, term_type TEXT NOT NULL, term_value TEXT NOT NULL, raw_hash TEXT NOT NULL,
+  query_id TEXT, PRIMARY KEY (lead_id, term_type, term_value, raw_hash)
+);
 CREATE TABLE IF NOT EXISTS picks (
   inv_id TEXT NOT NULL, round TEXT NOT NULL, node TEXT NOT NULL, rank INTEGER, reason TEXT,
   run_id TEXT, picked_at TEXT, PRIMARY KEY (inv_id, round, node, run_id)
@@ -411,6 +415,10 @@ class Store:
             + [("domain", d) for d in ex.get("domains", [])]
         )
         self.db.executemany("INSERT OR IGNORE INTO lead_terms VALUES (?,?,?)", [(lid, a, b) for a, b in terms])
+        # lead_terms is the union over every hit of this page, while leads.extracted keeps the first
+        # hit only; each term's own hit is filed here so a term the first snippet lacks is traceable.
+        self.db.executemany("INSERT OR IGNORE INTO lead_term_sources VALUES (?,?,?,?,?)",
+                            [(lid, a, b, ld["raw_hash"], ld["query_id"]) for a, b in terms])
 
     # ------------------------------------------------------- high-level writes
 
@@ -437,6 +445,14 @@ class Store:
         novelty = self._novelty_at_first_sight(lead) if is_new else 1.0
         self.append("lead_observed", {"lead": lead.to_dict(), "first_novelty": novelty}, run_id)
         return is_new
+
+    def term_sources(self, lead_id: str) -> list[dict[str, Any]]:
+        """Each of a lead's terms with the hit(s) it was read from, first hit first."""
+        return [dict(r) for r in self.db.execute(
+            """SELECT s.term_type, s.term_value, s.raw_hash, s.query_id, e.fetched_at
+               FROM lead_term_sources s LEFT JOIN lead_evidence e
+                 ON e.lead_id = s.lead_id AND e.raw_hash = s.raw_hash AND e.query_id IS s.query_id
+               WHERE s.lead_id = ? ORDER BY s.term_type, s.term_value, e.fetched_at, s.raw_hash""", (lead_id,))]
 
     def record_score(self, lead_id: str, result: ScoreResult, run_id: str, scored_at: str) -> bool:
         """Append a lead_scored event only if score/tier/reasons changed. Returns True if written."""

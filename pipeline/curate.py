@@ -89,14 +89,35 @@ def display_title(title: str | None, url: str, snippet: str | None, domain: str)
     if not is_junk_title(title, domain):
         return fix_glyphs(title)
     first = _first_sentence(snippet or "")
-    if (first and not is_junk_title(first, domain) and first[0].isupper()
+    cut_off = fix_glyphs(snippet or "").lstrip().startswith(("…", "...", "..", "‥"))  # starts mid-sentence
+    if (first and not cut_off and not is_junk_title(first, domain) and first[0].isupper()
             and len(re.findall(r"[A-Za-z]{2,}", first)) >= 4):
         return first
     path = unquote(urlsplit(url or "").path).strip("/")
+    named = _file_title(path.rsplit("/", 1)[-1])
+    if named:
+        return named
     if len(path) > 60:
         segs = [s for s in path.split("/") if len(re.findall(r"[A-Za-z]", s)) >= 3]
         path = segs[-1] if segs else path
     return path or url
+
+
+_FILE_RE = re.compile(r"^(?P<stem>.+)\.(?P<ext>pdf|docx?|xlsx?|pptx?|txt|rtf|csv)$", re.IGNORECASE)
+
+
+def _file_title(seg: str) -> str | None:
+    """A document file name as a headline: 'data_broker_faq.pdf' -> 'Data broker faq [PDF]';
+    a code-like name keeps its characters so it can still be searched: 'MC-11014521-0001 [PDF]'."""
+    m = _FILE_RE.match(seg)
+    if not m:
+        return None
+    stem, ext = m["stem"], m["ext"].upper()
+    words = re.findall(r"[A-Za-z]+|\d+", stem)
+    if sum(len(w) >= 3 and w.isalpha() for w in words) >= 2:
+        text = " ".join(re.split(r"[_\s]+|(?<=[a-z])-(?=[a-z])", stem)).strip()
+        stem = text[:1].upper() + text[1:]
+    return f"{stem} [{ext}]"
 
 
 _PHONE_RE = re.compile(r"\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}\b|\(\d{3}\)")

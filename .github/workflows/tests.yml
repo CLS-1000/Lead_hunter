@@ -19,5 +19,14 @@ jobs:
           python-version: "3.12"
       - name: Install (locked)
         run: uv sync --locked
+      - name: Check out threat-signal-console (public) for contract tests
+        uses: actions/checkout@v4
+        with:
+          repository: CLS-1000/threat-signal-console
+          ref: develop
+          path: _contract/threat-signal-console
       - name: "Tests (offline: fixture backend, no search keys)"
+        # moby-dork is private, so its contract tests skip here and run on a machine with its checkout.
+        env:
+          LEAD_HUNTER_TSC_REPO: ${{ github.workspace }}/_contract/threat-signal-console
         run: uv run pytest
