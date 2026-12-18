@@ -2,6 +2,8 @@
 
 import re
 
+import pytest
+
 from pipeline.bills import qualify
 from pipeline.extract import DEFAULT_ID_PATTERNS, extract_lead, find_identifiers
 from pipeline.investigate import topic_from_text
@@ -11,7 +13,7 @@ from pipeline.curate import display_title, is_generic_term, is_junk_title
 from report.display import fix_glyphs, time_limited
 from report.render_brief import build_brief, build_web, collect, render_html, render_markdown
 from tests.conftest import NOW
-from tests.helpers import make_record
+from tests.helpers import with_curation, make_record
 from tests.test_investigate import run_inv
 
 
@@ -29,9 +31,9 @@ def _data(leads, topics=None):
     tiers = {TIER_1: [], TIER_2: [], TIER_3: []}
     for ld in leads:
         tiers[ld["tier"]].append(ld)
-    return {"tiers": tiers, "totals": {t: len(v) for t, v in tiers.items()}, "unscored": 0,
-            "store": {"leads": len(leads), "raw_hits": len(leads), "raw_records": len(leads)},
-            "issued_pivots": [], "topic_names": topics or {"inv_zeta_registry": "Zeta Registry"}}
+    return with_curation({"tiers": tiers, "totals": {t: len(v) for t, v in tiers.items()}, "unscored": 0,
+                          "store": {"leads": len(leads), "raw_hits": len(leads), "raw_records": len(leads)},
+                          "issued_pivots": [], "topic_names": topics or {"inv_zeta_registry": "Zeta Registry"}})
 
 
 # 1. topic text, never the internal ID ------------------------------------------------------------
@@ -189,3 +191,18 @@ def test_unverified_count_uses_the_full_total():
     text = " ".join(build_brief(data, now=NOW)["bottom_line"])
     assert "The 45 unverified leads" in text
     assert "40 unverified lead(s) are on file but not shown" in text
+
+
+# the brief never curates on its own ----------------------------------------------------------------
+
+def test_brief_refuses_data_without_stored_curation():
+    data = _data([])
+    data.pop("curated_leads")
+    with pytest.raises(ValueError, match="stored curation"):
+        build_brief(data, now=NOW)
+
+
+def test_one_glyph_table():
+    import pipeline.curate
+    import report.display
+    assert report.display.GLYPHS is pipeline.curate.GLYPHS and report.display.fix_glyphs is pipeline.curate.fix_glyphs

@@ -8,15 +8,8 @@ from __future__ import annotations
 
 import re
 
-# Broken ligatures from PDF text extraction: the font's ligature glyph comes out as another
-# letter. Small and explicit on purpose; anything else is left as received. The Latin forms are
-# the ones the ledger actually holds (informaƟon, hƩps, aŌer); the Greek forms are kept too.
-GLYPHS = {"Θ": "ti", "Σ": "tt", "Ɵ": "ti", "Ʃ": "tt", "Ō": "ft", "¶": "'", "ﬁ": "fi", "ﬂ": "fl"}
-_GLYPH_RE = re.compile("|".join(map(re.escape, GLYPHS)))
-
-
-def fix_glyphs(s: str | None) -> str:
-    return _GLYPH_RE.sub(lambda m: GLYPHS[m.group(0)], s or "")
+# One glyph table, kept with the content decisions in pipeline/curate.py.
+from pipeline.curate import GLYPHS, fix_glyphs  # noqa: E402,F401
 
 
 _MONTHS = ("january february march april june july august september october november december "
