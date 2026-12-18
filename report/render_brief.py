@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from pipeline.canonical import short_id
-from pipeline.curate import curate_topic
 from pipeline.models import TIER_1, TIER_2, TIER_3, TIERS
 from pipeline.store import Store
 
@@ -141,36 +140,6 @@ def verification_level(ld: dict[str, Any]) -> str:
     return "Single outlet" if ld["tier"] == TIER_2 else "Unverified"
 
 
-def _fallback_curation(data: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
-    """Compute curation in-memory only when build_brief() is called with synthetic dict fixtures."""
-    names = data.get("topic_names") or {}
-    issued = set(data.get("issued_pivots") or [])
-    by_topic: dict[str, list[dict[str, Any]]] = {}
-    for t in TIERS:
-        for ld in data["tiers"][t]:
-            by_topic.setdefault(ld["topic_id"], []).append({
-                "lead_id": ld["lead_id"],
-                "title": ld["title"],
-                "url": ld["url"],
-                "snippet": ld["snippet"],
-                "domain": ld["domain"],
-                "tier": ld["tier"],
-                "score": ld["score"],
-                "first_seen_at": ld["first_seen_at"],
-                "terms": ([("identifier", i) for i in ld["pivots"]["identifiers"]]
-                          + [("entity", e) for e in ld["pivots"]["entities"]]),
-            })
-    display_map: dict[str, dict[str, Any]] = {}
-    curated_leads: list[dict[str, Any]] = []
-    for tid, lds in sorted(by_topic.items()):
-        res = curate_topic(lds, names.get(tid) or tid, issued)
-        display_map.update(res["display"])
-        for r in res["leads"]:
-            curated_leads.append({"topic_id": tid, **r})
-    curated_leads.sort(key=lambda r: (-r["weight"], r["term"]))
-    return display_map, curated_leads[:8]
-
-
 # ------------------------------------------------------------ the brief
 
 
@@ -183,11 +152,12 @@ def build_brief(data: dict[str, Any], *, now: datetime, title: str = "Lead Ledge
     names = data.get("topic_names") or {}
     summary = data.get("summary") or {}
 
-    if "display_map" in data and "curated_leads" in data:
-        display_map = data["display_map"]
-        curated_leads = data["curated_leads"]
-    else:
-        display_map, curated_leads = _fallback_curation(data)
+    # the pipeline decides content (pipeline/curate.py, stored in the index); the brief only lays it out
+    if "display_map" not in data or "curated_leads" not in data:
+        raise ValueError("build_brief needs the stored curation (display_map, curated_leads); "
+                         "load it with collect() from an index the pipeline has curated")
+    display_map = data["display_map"]
+    curated_leads = data["curated_leads"]
 
     def topic_text(tid: str) -> str:
         return names.get(tid) or tid
