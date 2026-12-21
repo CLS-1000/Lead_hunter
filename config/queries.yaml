@@ -52,7 +52,7 @@ query_compiler:
   kind: passthrough
   moby_dork:
     # If moby-dork isn't on PATH, use its venv path, e.g.
-    # ["/home/mjlak/tools/recon/moby-dork/.venv/bin/moby-dork", "matrix", "{query}", "--json"]
+    # ["/path/to/moby-dork/.venv/bin/moby-dork", "matrix", "{query}", "--json"]
     command: ["moby-dork", "matrix", "{query}", "--json"]
     engines: [google]          # text dialects: google, bing, github, shodan, censys
     save_to_vault: false       # true = also save lead_hunter's queries to moby-dork's vault

@@ -1,5 +1,9 @@
 # lead_hunter
 
+> **[Early Development]** This project is still being built and tested. Features,
+> results and documentation may change. Check anything important against the
+> original source before relying on it.
+
 A deterministic lead-hunting CLI. It collects results, dedupes them, scores them by rules and assigns tiers, then pivots on the strongest leads. Collection, deduplication and scoring are plain code, so the same inputs always give the same scores and tiers. An LLM can be plugged in only after records are scored and stored, through the optional `Summarizer` hook in `report/render_brief.py`. It can annotate the brief but can never change a score or tier.
 
 ## Quick start
@@ -255,3 +259,9 @@ path = "/path/to/lead_hunter/reports/lead_hunter.stix.json"
 ## Data
 
 `data/` (ledger + index) and `reports/` are created on first run. Delete both to start fresh; delete only `data/index.sqlite*` and run `--rebuild-index` to prove the ledger is complete.
+
+## License
+
+© Matthew J. Lakamp. All rights reserved. This is not open source; see
+[`LICENSE`](LICENSE). Issues and data corrections are welcome; outside pull
+requests are not accepted.
